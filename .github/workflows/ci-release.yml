@@ -93,6 +93,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path .\dist\pkg\skills\ai-cleaner -Force | Out-Null
           New-Item -ItemType Directory -Path .\dist\pkg\packs -Force | Out-Null
+          New-Item -ItemType Directory -Path .\dist\pkg\scripts\CodexCleaner -Force | Out-Null
           Copy-Item .\dist\staging\AICleaner.exe .\dist\pkg\AICleaner.exe
           Copy-Item .\settings.example.json .\dist\pkg\settings.example.json
           Copy-Item .\README.md .\dist\pkg\README.md
@@ -101,6 +102,7 @@ jobs:
           Copy-Item .\skills\ai-cleaner\SKILL.md .\dist\pkg\skills\ai-cleaner\SKILL.md
           Copy-Item .\packs\community-ai-radar.example.json .\dist\pkg\packs\community-ai-radar.example.json
           Copy-Item .\packs\README.md .\dist\pkg\packs\README.md
+          Copy-Item .\scripts\CodexCleaner\* .\dist\pkg\scripts\CodexCleaner\ -Recurse -Force
 
           New-Item -ItemType Directory -Path .\dist\release -Force | Out-Null
           $zipPath = (Resolve-Path .\dist\release).Path + "\AICleaner-win-x64.zip"
@@ -125,6 +127,9 @@ jobs:
           $verifyDir = ".\dist\verify-extract"
           Expand-Archive -LiteralPath $zipPath -DestinationPath $verifyDir -Force
           $exe = (Resolve-Path "$verifyDir\AICleaner.exe").Path
+          if (-not (Test-Path "$verifyDir\scripts\CodexCleaner\CodexCleaner.ps1") -or -not (Test-Path "$verifyDir\scripts\CodexCleaner\Manage-ScheduledTask.ps1")) {
+            throw "Release ZIP missing scripts\CodexCleaner PowerShell scripts!"
+          }
 
           function Invoke-CliCaptured([string[]]$CliArgs, [int]$TimeoutMs = 120000) {
             $psi = [System.Diagnostics.ProcessStartInfo]::new()
@@ -214,7 +219,11 @@ jobs:
             [IO.File]::WriteAllBytes($fUv, $payload4k); $createdFiles.Add($fUv)
             [IO.File]::SetLastWriteTimeUtc($fUv, [DateTime]::UtcNow.AddDays(-30))
 
-            if (-not (Test-Path $wslDocker)) { $createdRoots.Add((Join-Path $env:LOCALAPPDATA "Docker")) }
+            $dockerParent = Join-Path $env:LOCALAPPDATA "Docker"
+            $dockerWsl = Join-Path $dockerParent "wsl"
+            if (-not (Test-Path $dockerParent)) { $createdRoots.Add($dockerParent) }
+            elseif (-not (Test-Path $dockerWsl)) { $createdRoots.Add($dockerWsl) }
+            elseif (-not (Test-Path $wslDocker)) { $createdRoots.Add($wslDocker) }
             New-Item -ItemType Directory -Path $wslDocker -Force | Out-Null
             $fVhdx = Join-Path $wslDocker "ci-ext4.vhdx"
             [IO.File]::WriteAllBytes($fVhdx, $payload8k); $createdFiles.Add($fVhdx)
