@@ -52,13 +52,17 @@ $script:ExtraProtectedFromConfig = @()
 if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
     try {
         $cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ([string]::IsNullOrWhiteSpace($TempRoot) -and $cfg.TempRoot) { $TempRoot = [string]$cfg.TempRoot }
-        if ($PackageCacheRoots.Count -eq 0 -and $cfg.PackageCacheRoots) { $PackageCacheRoots = @($cfg.PackageCacheRoots) }
-        if ($WorkspaceRoots.Count -eq 0 -and $cfg.WorkspaceRoots) { $WorkspaceRoots = @($cfg.WorkspaceRoots) }
-        if ([string]::IsNullOrWhiteSpace($BrowserCacheRoot) -and $cfg.BrowserCacheRoot) { $BrowserCacheRoot = [string]$cfg.BrowserCacheRoot }
-        if ([string]::IsNullOrWhiteSpace($DesktopLogsRoot) -and $cfg.DesktopLogsRoot) { $DesktopLogsRoot = [string]$cfg.DesktopLogsRoot }
-        if ($cfg.ExtraProtectedSubtrees) { $script:ExtraProtectedFromConfig = @($cfg.ExtraProtectedSubtrees) }
-    } catch {}
+        $props = $cfg.PSObject.Properties
+        if ([string]::IsNullOrWhiteSpace($TempRoot) -and $props['TempRoot'] -and $cfg.TempRoot) { $TempRoot = [string]$cfg.TempRoot }
+        if ($PackageCacheRoots.Count -eq 0 -and $props['PackageCacheRoots'] -and $cfg.PackageCacheRoots) { $PackageCacheRoots = @($cfg.PackageCacheRoots) }
+        if ($WorkspaceRoots.Count -eq 0 -and $props['WorkspaceRoots'] -and $cfg.WorkspaceRoots) { $WorkspaceRoots = @($cfg.WorkspaceRoots) }
+        if ([string]::IsNullOrWhiteSpace($BrowserCacheRoot) -and $props['BrowserCacheRoot'] -and $cfg.BrowserCacheRoot) { $BrowserCacheRoot = [string]$cfg.BrowserCacheRoot }
+        if ([string]::IsNullOrWhiteSpace($DesktopLogsRoot) -and $props['DesktopLogsRoot'] -and $cfg.DesktopLogsRoot) { $DesktopLogsRoot = [string]$cfg.DesktopLogsRoot }
+        if ($props['ExtraProtectedSubtrees'] -and $cfg.ExtraProtectedSubtrees) { $script:ExtraProtectedFromConfig = @($cfg.ExtraProtectedSubtrees) }
+    } catch {
+        # AC-003: fail closed if config.json exists but cannot be parsed so ExtraProtectedSubtrees is never silently dropped
+        throw "Failed to parse cleaner config at '$ConfigPath': $($_.Exception.Message)"
+    }
 }
 
 # Portable defaults (100% standard Windows paths if not configured via params or config.json)
@@ -401,11 +405,17 @@ function Write-AuditLog([hashtable]$Record, [string]$Prefix) {
     $json = $Record | ConvertTo-Json -Depth 6
     [System.IO.File]::WriteAllText($logPath, $json, [System.Text.UTF8Encoding]::new($false))
 
-    # Rotate old logs so logs/ itself never bloats
-    $existing = @(Get-ChildItem -LiteralPath $LogDir -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending)
-    if ($existing.Count -gt $MaxLogFiles) {
-        $existing | Select-Object -Skip $MaxLogFiles | ForEach-Object {
-            try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue } catch {}
+    # Rotate old logs ONLY during -Apply runs and ONLY for matching audit log pattern (AC-001)
+    if ($Apply) {
+        $existing = @(
+            Get-ChildItem -LiteralPath $LogDir -Filter "$Prefix-*.json" -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match "^$([regex]::Escape($Prefix))-\d{8}-\d{6}\.json$" } |
+                Sort-Object LastWriteTimeUtc -Descending
+        )
+        if ($existing.Count -gt $MaxLogFiles) {
+            $existing | Select-Object -Skip $MaxLogFiles | ForEach-Object {
+                try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue } catch {}
+            }
         }
     }
     return $logPath

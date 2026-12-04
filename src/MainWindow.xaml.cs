@@ -25,27 +25,48 @@ public partial class MainWindow : Window
     private static readonly SolidColorBrush BrEmerald = FreezeBrush(16, 185, 129);
     private static readonly SolidColorBrush BrSlateDot = FreezeBrush(138, 160, 188);
     private static readonly SolidColorBrush BrAmberText = FreezeBrush(180, 83, 9);
+    private static readonly SolidColorBrush BrAmberTextDark = FreezeBrush(251, 191, 36);
     private static readonly SolidColorBrush BrAmberBar = FreezeBrush(245, 158, 11);
     private static readonly SolidColorBrush BrBlueBar = FreezeBrush(37, 99, 235);
     private static readonly SolidColorBrush BrCyanBar = FreezeBrush(14, 165, 233);
     private static readonly SolidColorBrush BrCyanText = FreezeBrush(3, 105, 161);
+    private static readonly SolidColorBrush BrCyanTextDark = FreezeBrush(56, 189, 248);
     private static readonly SolidColorBrush BrGreenText = FreezeBrush(10, 122, 78);
+    private static readonly SolidColorBrush BrGreenTextDark = FreezeBrush(52, 211, 153);
     private static readonly SolidColorBrush BrDetectBg = FreezeBrush(236, 243, 252);
     private static readonly SolidColorBrush BrDetectBorder = FreezeBrush(200, 223, 248);
     private static readonly SolidColorBrush BrDetectInk = FreezeBrush(71, 98, 130);
+    private static readonly SolidColorBrush BrDetectBgDark = FreezeBrush(26, 42, 70);
+    private static readonly SolidColorBrush BrDetectBorderDark = FreezeBrush(52, 78, 120);
+    private static readonly SolidColorBrush BrDetectInkDark = FreezeBrush(166, 191, 224);
     private static readonly SolidColorBrush BrRunBg = FreezeBrush(226, 248, 238);
     private static readonly SolidColorBrush BrRunBorder = FreezeBrush(158, 226, 196);
     private static readonly SolidColorBrush BrRunInk = FreezeBrush(11, 122, 75);
+    private static readonly SolidColorBrush BrRunBgDark = FreezeBrush(16, 54, 42);
+    private static readonly SolidColorBrush BrRunBorderDark = FreezeBrush(30, 118, 90);
+    private static readonly SolidColorBrush BrRunInkDark = FreezeBrush(52, 211, 153);
     private static readonly SolidColorBrush BrOffBg = FreezeBrush(233, 236, 255);
     private static readonly SolidColorBrush BrOffBorder = FreezeBrush(188, 197, 252);
     private static readonly SolidColorBrush BrOffInk = FreezeBrush(66, 56, 184);
+    private static readonly SolidColorBrush BrOffBgDark = FreezeBrush(32, 38, 87);
+    private static readonly SolidColorBrush BrOffBorderDark = FreezeBrush(75, 86, 184);
+    private static readonly SolidColorBrush BrOffInkDark = FreezeBrush(165, 180, 252);
     private static readonly SolidColorBrush BrInspDefaultBg = FreezeBrush(230, 243, 255);
     private static readonly SolidColorBrush BrInspDefaultBorder = FreezeBrush(167, 208, 252);
     private static readonly SolidColorBrush BrInspDefaultInk = FreezeBrush(27, 91, 184);
+    private static readonly SolidColorBrush BrInspDefaultBgDark = FreezeBrush(22, 46, 82);
+    private static readonly SolidColorBrush BrInspDefaultBorderDark = FreezeBrush(54, 106, 181);
+    private static readonly SolidColorBrush BrInspDefaultInkDark = FreezeBrush(147, 197, 253);
     private static readonly SolidColorBrush BrReadOnlyBg = FreezeBrush(230, 247, 247);
     private static readonly SolidColorBrush BrReadOnlyBorder = FreezeBrush(153, 224, 220);
     private static readonly SolidColorBrush BrReadOnlyInk = FreezeBrush(15, 118, 110);
+    private static readonly SolidColorBrush BrReadOnlyBgDark = FreezeBrush(18, 52, 56);
+    private static readonly SolidColorBrush BrReadOnlyBorderDark = FreezeBrush(34, 120, 117);
+    private static readonly SolidColorBrush BrReadOnlyInkDark = FreezeBrush(94, 234, 212);
     private static readonly ConcurrentDictionary<string, Brush> HexBrushCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private const string MoonGlyphData = "M9.5,2.5 A5,5 0 1 0 11.5,9.5 A4,4 0 1 1 9.5,2.5 Z";
+    private const string SunGlyphData = "M7,4 A3,3 0 1 0 7,10 A3,3 0 1 0 7,4 Z M7,1 V2.4 M7,11.6 V13 M1,7 H2.4 M11.6,7 H13 M2.8,2.8 L3.8,3.8 M10.2,10.2 L11.2,11.2 M11.2,2.8 L10.2,3.8 M3.8,10.2 L2.8,11.2";
 
     private static Brush GetFrozenHexBrush(string hex, Brush fallback) =>
         HexBrushCache.GetOrAdd(hex, h =>
@@ -80,15 +101,19 @@ public partial class MainWindow : Window
     private readonly string? _qaCaptureDir;
     private TrayAlertService? _trayService;
     private bool _explicitExitRequested;
+    private bool _checkingUpdate;
 
     public MainWindow(string? qaCaptureDir = null)
     {
         _qaCaptureDir = qaCaptureDir;
-        Loc.SetLanguage(SettingsStore.Load().UiLanguage);
+        var initSettings = SettingsStore.Load();
+        Loc.SetLanguage(initSettings.UiLanguage);
+        ThemeManager.ApplyTheme(initSettings.UiTheme);
         InitializeComponent();
-        GlassDialogs.ApplyIceBlueTitleBar(this);
+        ThemeManager.AttachWindowChrome(this);
         InitializeDynamicSidebar();
         ApplyLocalization();
+        SyncThemeButtonAndVisuals();
         _trayService = new TrayAlertService(this, () =>
         {
             _explicitExitRequested = true;
@@ -219,10 +244,16 @@ public partial class MainWindow : Window
         TxtBtnSettings.Text = Loc.T("BtnSettings");
         TxtBtnRecycle.Text = Loc.T("BtnRecycleBin");
         TxtBtnRedlines.Text = Loc.T("BtnRedlines");
+        TxtBtnCmdPalette.Text = Loc.T("BtnCmdPalette");
         TxtBtnOverview.Text = Loc.IsEnglish ? "Overview" : "跨区总览";
         TxtBtnRescan.Text = Loc.T("BtnRescan");
         TxtBtnExport.Text = Loc.T("BtnExport");
         BtnLangToggle.Content = Loc.T("BtnLangToggle");
+        TxtThemeToggle.Text = ThemeManager.IsDark ? Loc.T("BtnThemeToLight") : Loc.T("BtnThemeToDark");
+        TxtDropTitle.Text = Loc.T("DropOverlayTitle");
+        TxtDropSub.Text = Loc.T("DropOverlaySub");
+        BtnSelectUnlockedOffline.Content = Loc.T("BtnSelectUnlockedOffline");
+        BtnInspectorCopyCmd.Content = Loc.T("BtnCopyOfficialCmd");
         TxtKpiSafeLabel.Text = Loc.T("KpiSafeTitle");
         TxtKpiRecycleLabel.Text = Loc.T("KpiRecycleTitle");
         TxtBreakdownLabel.Text = Loc.T("BreakdownLabel");
@@ -257,7 +288,8 @@ public partial class MainWindow : Window
             GridCandidates.Columns[6].Header = Loc.T("ColReason");
         }
         bool en = Loc.IsEnglish;
-        MenuCtxRadar.Header = en ? "Inspect Large Files (Space Radar · Read-Only)" : "透视大文件 (空间雷达 · 只读)";
+        MenuCtxRadar.Header = en ? "Inspect Large Files (Space Radar · Treemap)" : "透视大文件 (空间雷达 · Treemap)";
+        MenuCtxCopyCmd.Header = en ? "Copy Official CLI Maintenance Command" : "复制官方安全维护命令";
         MenuCtxOpen.Header = en ? "Open in File Explorer" : "在资源管理器中打开";
         MenuCtxCopy.Header = en ? "Copy Full Path" : "复制完整路径";
         MenuCtxAddWl.Header = en ? "Add to Permanent Whitelist" : "加入永久保留白名单";
@@ -284,6 +316,20 @@ public partial class MainWindow : Window
         UpdateGlobalSafeCleanButton();
         RefreshPolicyButtonLabel();
         UpdateCleanButtonState();
+        if (_reports.TryGetValue(_currentZone, out var curRep))
+        {
+            var def = ZoneCatalog.Get(_currentZone);
+            string msg = def.IsReadOnlyZone
+                ? (en
+                    ? $"{def.LocalizedDisplayName} ready (Strict Read-Only: {CleanCandidate.FormatBytes(curRep.DiagnosticBytes)}, 0 deletable, {curRep.ElapsedMs} ms)."
+                    : $"{def.DisplayName} 已就绪（严格只读诊断：共盘点 {CleanCandidate.FormatBytes(curRep.DiagnosticBytes)}，0 删除候选，耗时 {curRep.ElapsedMs} ms）。")
+                : (en
+                    ? $"{def.LocalizedDisplayName} ready (Green {CleanCandidate.FormatBytes(curRep.SafeOnlineBytes)}, Yellow {CleanCandidate.FormatBytes(curRep.RecycleCandidateBytes)}, Blue {CleanCandidate.FormatBytes(curRep.OfflineCacheBytes)}, {curRep.ElapsedMs} ms)."
+                    : $"{def.DisplayName} 已就绪（绿区 {CleanCandidate.FormatBytes(curRep.SafeOnlineBytes)}，黄区 {CleanCandidate.FormatBytes(curRep.RecycleCandidateBytes)}，蓝区 {CleanCandidate.FormatBytes(curRep.OfflineCacheBytes)}，耗时 {curRep.ElapsedMs} ms）。");
+            if (curRep.Status == ScanStatus.Partial)
+                msg += en ? $" [Access restricted: {curRep.AccessDeniedCount}]" : $" [部分目录权限受限: {curRep.AccessDeniedCount}]";
+            TxtStatusLine.Text = msg;
+        }
     }
 
     protected override void OnClosing(CancelEventArgs e)
@@ -316,7 +362,17 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.F && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        if (e.Key == Key.K && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        {
+            OpenCommandPalette();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.T && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        {
+            BtnThemeToggle_Click(sender, new RoutedEventArgs());
+            e.Handled = true;
+        }
+        else if (e.Key == Key.F && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
         {
             TxtSearch.Focus();
             TxtSearch.SelectAll();
@@ -384,8 +440,9 @@ public partial class MainWindow : Window
             SaveVisualPng(Path.Combine(outDir, $"glass-{def.Slug}.png"));
         }
 
-        // Capture English localization QA screenshot (restore original language immediately after)
+        // Capture Glacier Light English + Midnight Aurora Dark QA screenshots (restore original language & theme in finally!)
         string origLang = Loc.CurrentLanguage;
+        string origTheme = ThemeManager.CurrentTheme;
         try
         {
             Loc.SetLanguage("en-US");
@@ -395,11 +452,29 @@ public partial class MainWindow : Window
             UpdateLayout();
             await Task.Delay(100);
             SaveVisualPng(Path.Combine(outDir, "glass-antigravity-en.png"));
+
+            Loc.SetLanguage("zh-CN");
+            ThemeManager.ApplyTheme("dark");
+            ApplyLocalization();
+            SyncThemeButtonAndVisuals();
+            SwitchToZoneInstant(ZoneId.Antigravity);
+            if (GridCandidates.Items.Count > 0) GridCandidates.SelectedIndex = 0;
+            UpdateLayout();
+            await Task.Delay(120);
+            SaveVisualPng(Path.Combine(outDir, "glass-antigravity-dark.png"));
+
+            SwitchToZoneInstant(ZoneId.GptCodex);
+            if (GridCandidates.Items.Count > 0) GridCandidates.SelectedIndex = 0;
+            UpdateLayout();
+            await Task.Delay(120);
+            SaveVisualPng(Path.Combine(outDir, "glass-gpt-codex-dark.png"));
         }
         finally
         {
+            ThemeManager.ApplyTheme(origTheme);
             Loc.SetLanguage(origLang);
             ApplyLocalization();
+            SyncThemeButtonAndVisuals();
         }
 
         File.WriteAllText(Path.Combine(outDir, "bench.txt"), bench.ToString(), new UTF8Encoding(false));
@@ -471,12 +546,14 @@ public partial class MainWindow : Window
                 TxtRecycleBinSize.Text = Loc.IsEnglish
                     ? $"{CleanCandidate.FormatBytes(bytes)} · {items} items"
                     : $"{CleanCandidate.FormatBytes(bytes)} · {items} 项";
-                TxtRecycleBinSize.Foreground = bytes >= 5L * 1024 * 1024 * 1024 ? BrAmberText : BrCyanText;
+                TxtRecycleBinSize.Foreground = bytes >= 5L * 1024 * 1024 * 1024
+                    ? (ThemeManager.IsDark ? BrAmberTextDark : BrAmberText)
+                    : (ThemeManager.IsDark ? BrCyanTextDark : BrCyanText);
             }
             else
             {
                 TxtRecycleBinSize.Text = Loc.IsEnglish ? "Empty (0 B)" : "空 (0 B)";
-                TxtRecycleBinSize.Foreground = BrGreenText;
+                TxtRecycleBinSize.Foreground = ThemeManager.IsDark ? BrGreenTextDark : BrGreenText;
             }
         }
         catch { }
@@ -517,7 +594,7 @@ public partial class MainWindow : Window
                 TxtDriveC.Text = Loc.IsEnglish
                     ? (low ? $"Low · {freeGb:F1} GB free" : $"{freeGb:F1} GB free")
                     : (low ? $"偏紧 · 余 {freeGb:F1} GB" : $"余 {freeGb:F1} GB");
-                TxtDriveC.Foreground = low ? BrAmberText : (Brush)FindResource("InkSecondary");
+                TxtDriveC.Foreground = low ? (ThemeManager.IsDark ? BrAmberTextDark : BrAmberText) : (Brush)FindResource("InkSecondary");
                 BarDriveC.Value = Math.Clamp(usedPct, 0, 100);
                 BarDriveC.Foreground = low ? BrAmberBar : BrBlueBar;
             }
@@ -539,7 +616,7 @@ public partial class MainWindow : Window
                 TxtDriveF.Text = Loc.IsEnglish
                     ? (low ? $"Low · {freeGb:F1} GB free" : $"{freeGb:F1} GB free")
                     : (low ? $"偏紧 · 余 {freeGb:F1} GB" : $"余 {freeGb:F1} GB");
-                TxtDriveF.Foreground = low ? BrAmberText : (Brush)FindResource("InkSecondary");
+                TxtDriveF.Foreground = low ? (ThemeManager.IsDark ? BrAmberTextDark : BrAmberText) : (Brush)FindResource("InkSecondary");
                 BarDriveF.Value = Math.Clamp(usedPct, 0, 100);
                 BarDriveF.Foreground = low ? BrAmberBar : BrCyanBar;
             }
@@ -826,11 +903,12 @@ public partial class MainWindow : Window
         else if (_procCache.TryGetValue(_currentZone, out var cached))
             proc = cached;
 
+        bool dark = ThemeManager.IsDark;
         if (def.IsReadOnlyZone)
         {
-            BadgeProcStatus.Background = BrReadOnlyBg;
-            BadgeProcStatus.BorderBrush = BrReadOnlyBorder;
-            TxtProcBadge.Foreground = BrReadOnlyInk;
+            BadgeProcStatus.Background = dark ? BrReadOnlyBgDark : BrReadOnlyBg;
+            BadgeProcStatus.BorderBrush = dark ? BrReadOnlyBorderDark : BrReadOnlyBorder;
+            TxtProcBadge.Foreground = dark ? BrReadOnlyInkDark : BrReadOnlyInk;
             TxtProcBadge.Text = proc is { IsRunning: true }
                 ? (en ? $"Running ({proc.RunningPids.Count}) · Read-Only (0 Deletes)" : $"运行中 ({proc.RunningPids.Count} 进程) · 只读诊断模式（0 删除）")
                 : (en ? "Read-Only Mode (Zero Deletions)" : "只读诊断模式（绝不执行删除）");
@@ -839,18 +917,18 @@ public partial class MainWindow : Window
 
         if (proc == null)
         {
-            BadgeProcStatus.Background = BrDetectBg;
-            BadgeProcStatus.BorderBrush = BrDetectBorder;
-            TxtProcBadge.Foreground = BrDetectInk;
+            BadgeProcStatus.Background = dark ? BrDetectBgDark : BrDetectBg;
+            BadgeProcStatus.BorderBrush = dark ? BrDetectBorderDark : BrDetectBorder;
+            TxtProcBadge.Foreground = dark ? BrDetectInkDark : BrDetectInk;
             TxtProcBadge.Text = en ? "Checking processes..." : "检测进程中...";
             return;
         }
 
         if (proc.IsRunning)
         {
-            BadgeProcStatus.Background = BrRunBg;
-            BadgeProcStatus.BorderBrush = BrRunBorder;
-            TxtProcBadge.Foreground = BrRunInk;
+            BadgeProcStatus.Background = dark ? BrRunBgDark : BrRunBg;
+            BadgeProcStatus.BorderBrush = dark ? BrRunBorderDark : BrRunBorder;
+            TxtProcBadge.Foreground = dark ? BrRunInkDark : BrRunInk;
             string procHint = _currentZone == ZoneId.AiIdes && proc.RunningProcesses.Count > 0
                 ? $" [{string.Join("/", proc.RunningProcesses)}]"
                 : "";
@@ -860,9 +938,9 @@ public partial class MainWindow : Window
         }
         else
         {
-            BadgeProcStatus.Background = BrOffBg;
-            BadgeProcStatus.BorderBrush = BrOffBorder;
-            TxtProcBadge.Foreground = BrOffInk;
+            BadgeProcStatus.Background = dark ? BrOffBgDark : BrOffBg;
+            BadgeProcStatus.BorderBrush = dark ? BrOffBorderDark : BrOffBorder;
+            TxtProcBadge.Foreground = dark ? BrOffInkDark : BrOffInk;
             TxtProcBadge.Text = en ? "Stopped · Online & Offline Ready" : "已退出 · 在线/离线均可清理";
         }
     }
@@ -926,6 +1004,15 @@ public partial class MainWindow : Window
             ? (Loc.IsEnglish ? $"Select Recommended ({recoCnt})" : $"勾选高置信推荐 ({recoCnt})")
             : Loc.T("BtnSelectReco");
 
+        int unlockedOffCnt = rep.Candidates.Count(c => c.Tier == CleanTier.OfflineCache && c.CanSelect && !c.IsReadOnlyDiagnostic);
+        BtnSelectUnlockedOffline.Visibility = unlockedOffCnt > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (unlockedOffCnt > 0)
+        {
+            BtnSelectUnlockedOffline.Content = Loc.IsEnglish
+                ? $"Select Offline ({unlockedOffCnt})"
+                : $"勾选已解锁离线 ({unlockedOffCnt})";
+        }
+
         UpdateBreakdownBar(rep);
         UpdateGlobalSafeCleanButton();
         ApplyFilter();
@@ -976,21 +1063,24 @@ public partial class MainWindow : Window
 
     private void UpdateInspector(CleanCandidate? item)
     {
+        bool dark = ThemeManager.IsDark;
         if (item == null)
         {
-            BadgeInspectorTier.Background = BrInspDefaultBg;
-            BadgeInspectorTier.BorderBrush = BrInspDefaultBorder;
-            TxtInspectorTier.Foreground = BrInspDefaultInk;
+            BadgeInspectorTier.Background = dark ? BrInspDefaultBgDark : BrInspDefaultBg;
+            BadgeInspectorTier.BorderBrush = dark ? BrInspDefaultBorderDark : BrInspDefaultBorder;
+            TxtInspectorTier.Foreground = dark ? BrInspDefaultInkDark : BrInspDefaultInk;
             TxtInspectorTier.Text = Loc.T("InspectorDefaultTitle");
             TxtInspectorPath.Text = Loc.T("InspectorDefaultPath");
             TxtInspectorVerdict.Text = Loc.T("InspectorDefaultVerdict");
             BtnInspectorCopy.IsEnabled = false;
+            BtnInspectorCopyCmd.Visibility = Visibility.Collapsed;
+            MenuCtxCopyCmd.Visibility = Visibility.Collapsed;
             return;
         }
 
-        BadgeInspectorTier.Background = GetFrozenHexBrush(item.TierColorHex, BrInspDefaultBg);
-        BadgeInspectorTier.BorderBrush = GetFrozenHexBrush(item.TierBorderHex, BrInspDefaultBorder);
-        TxtInspectorTier.Foreground = GetFrozenHexBrush(item.TierInkHex, BrInspDefaultInk);
+        BadgeInspectorTier.Background = GetFrozenHexBrush(item.TierColorHex, dark ? BrInspDefaultBgDark : BrInspDefaultBg);
+        BadgeInspectorTier.BorderBrush = GetFrozenHexBrush(item.TierBorderHex, dark ? BrInspDefaultBorderDark : BrInspDefaultBorder);
+        TxtInspectorTier.Foreground = GetFrozenHexBrush(item.TierInkHex, dark ? BrInspDefaultInkDark : BrInspDefaultInk);
 
         TxtInspectorTier.Text = item.TierBadge;
         TxtInspectorPath.Text = item.Path;
@@ -999,6 +1089,23 @@ public partial class MainWindow : Window
             : "";
         TxtInspectorVerdict.Text = item.VerdictImpactText + statsSuffix;
         BtnInspectorCopy.IsEnabled = !string.IsNullOrWhiteSpace(item.Path);
+
+        if (item.HasOfficialCommand)
+        {
+            BtnInspectorCopyCmd.Visibility = Visibility.Visible;
+            BtnInspectorCopyCmd.ToolTip = Loc.IsEnglish
+                ? $"Copy official CLI command: {item.OfficialCommand}"
+                : $"点击复制官方安全维护命令：{item.OfficialCommand}";
+            MenuCtxCopyCmd.Visibility = Visibility.Visible;
+            MenuCtxCopyCmd.Header = Loc.IsEnglish
+                ? $"Copy Official CLI ({item.OfficialCommand})"
+                : $"复制官方命令 ({item.OfficialCommand})";
+        }
+        else
+        {
+            BtnInspectorCopyCmd.Visibility = Visibility.Collapsed;
+            MenuCtxCopyCmd.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void ApplyFilter()
@@ -1509,6 +1616,283 @@ public partial class MainWindow : Window
         GlassDialogs.ShowCrossZoneOverviewDialog(this, _reports, targetZone => SwitchToZoneInstant(targetZone));
     }
 
+    private void SyncThemeButtonAndVisuals()
+    {
+        bool dark = ThemeManager.IsDark;
+        TxtThemeToggle.Text = dark ? Loc.T("BtnThemeToLight") : Loc.T("BtnThemeToDark");
+        try { IconThemeGlyph.Data = Geometry.Parse(dark ? SunGlyphData : MoonGlyphData); } catch { }
+
+        foreach (var item in _sidebarByZone.Values) item.NotifyThemeChanged();
+        foreach (var rep in _reports.Values)
+            foreach (var c in rep.Candidates) c.NotifyThemeChanged();
+
+        ApplyHeaderProcessBadge();
+        RefreshDiskSpace();
+        _ = RefreshRecycleBinAsync();
+        UpdateInspector(GridCandidates.SelectedItem as CleanCandidate);
+        GridCandidates.Items.Refresh();
+    }
+
+    private void BtnThemeToggle_Click(object sender, RoutedEventArgs e)
+    {
+        string nextTheme = ThemeManager.IsDark ? "light" : "dark";
+        ThemeManager.ApplyTheme(nextTheme);
+        var s = SettingsStore.Load();
+        s.UiTheme = nextTheme;
+        SettingsStore.Save(s);
+        SyncThemeButtonAndVisuals();
+        TxtStatusLine.Text = Loc.IsEnglish
+            ? $"Switched theme to {(ThemeManager.IsDark ? "Midnight Aurora Dark" : "Glacier Light")}."
+            : $"已切换至{(ThemeManager.IsDark ? "午夜极光深色" : "冰蓝液态浅色")}玻璃主题。";
+    }
+
+    private void BtnCommandPalette_Click(object sender, RoutedEventArgs e) => OpenCommandPalette();
+
+    private void OpenCommandPalette()
+    {
+        bool en = Loc.IsEnglish;
+        var cmds = new List<PaletteCommandItem>();
+
+        // 1. Direct jump to all 7 AI zones
+        foreach (var def in ZoneCatalog.All)
+        {
+            var target = def.Id;
+            cmds.Add(new PaletteCommandItem
+            {
+                Id = "zone:" + def.Slug,
+                Category = en ? "Zone" : "专区",
+                Title = def.LocalizedDisplayName,
+                Subtitle = def.LocalizedSubtitle,
+                SearchKeywords = $"{def.Slug} {def.DisplayName} {def.DisplayNameEn}",
+                CanExecute = () => !_isCleaning,
+                Execute = () =>
+                {
+                    SwitchToZoneInstant(target);
+                    if (def.HasScheduledTaskStrip && !_scheduleLoaded) _ = RefreshScheduleStatusAsync();
+                    if (!_reports.ContainsKey(target) && !_scanningZones.Contains(target)) _ = ScanSingleZoneAsync(target);
+                }
+            });
+        }
+
+        // 2. High-frequency actions (all sharing _isCleaning guard)
+        cmds.Add(new PaletteCommandItem
+        {
+            Id = "act:overview",
+            Category = en ? "View" : "视图",
+            Title = en ? "Open Cross-Zone Overview & Top 10" : "打开跨区总览与 Top 10 空间大户",
+            Subtitle = en ? "Compare all 7 zones side-by-side" : "一览 7 大 AI 生态总占用与前 10 大空间大户",
+            Shortcut = "Ctrl+D",
+            SearchKeywords = "dashboard overview top10 总览 大户",
+            CanExecute = () => !_isCleaning,
+            Execute = () => BtnOverviewDashboard_Click(this, new RoutedEventArgs())
+        });
+        cmds.Add(new PaletteCommandItem
+        {
+            Id = "act:radar",
+            Category = en ? "Radar" : "雷达",
+            Title = en ? "Open Space Radar · Treemap (Current Selection / Zone)" : "打开空间雷达 · Treemap 方块地图",
+            Subtitle = en ? "Interactive read-only squarified treemap with breadcrumb drill-down" : "交互式只读空间地图与面包屑下钻（不删除任何文件）",
+            SearchKeywords = "treemap space map radar 空间雷达 地图 透视",
+            CanExecute = () => !_isCleaning,
+            Execute = () => BtnSpaceMap_Click(this, new RoutedEventArgs())
+        });
+        cmds.Add(new PaletteCommandItem
+        {
+            Id = "act:scan-all",
+            Category = en ? "Scan" : "扫描",
+            Title = en ? "Rescan All 7 Zones in Parallel" : "一键并行重新扫描全部 7 个专区",
+            Subtitle = en ? "Read-only parallel audit across every AI zone" : "全区只读高速并行体检",
+            Shortcut = "F5",
+            SearchKeywords = "rescan scan all 扫描 刷新",
+            CanExecute = () => !_isCleaning && _scanningZones.Count == 0,
+            Execute = () => BtnScanAllZones_Click(this, new RoutedEventArgs())
+        });
+        cmds.Add(new PaletteCommandItem
+        {
+            Id = "act:clean-green",
+            Category = en ? "Clean" : "清理",
+            Title = en ? "One-Click Clean All Green Safe Caches" : "一键清理全区绿区在线安全缓存",
+            Subtitle = en ? "Safely cleans only Green expired unlocked caches across writable zones" : "仅清理全部可写专区的绿区安全项，执行前弹窗确认",
+            SearchKeywords = "clean green safe 绿区 一键清理",
+            CanExecute = () => !_isCleaning && _scanningZones.Count == 0 && BtnQuickCleanAllSafe.IsEnabled,
+            Execute = () => BtnQuickCleanAllSafe_Click(this, new RoutedEventArgs())
+        });
+        cmds.Add(new PaletteCommandItem
+        {
+            Id = "act:theme",
+            Category = en ? "Appearance" : "外观",
+            Title = ThemeManager.IsDark
+                ? (en ? "Switch to Glacier Light Glass Theme" : "切换为冰蓝液态浅色主题")
+                : (en ? "Switch to Midnight Aurora Dark Glass Theme" : "切换为午夜极光深色主题"),
+            Subtitle = en ? "Instant zero-restart dual-theme switch with Windows 11 DWM chrome" : "零重启无缝切换双主题与 Windows 11 原生标题栏材质",
+            Shortcut = "Ctrl+T",
+            SearchKeywords = "theme dark light 主题 深色 浅色 夜间",
+            Execute = () => BtnThemeToggle_Click(this, new RoutedEventArgs())
+        });
+        cmds.Add(new PaletteCommandItem
+        {
+            Id = "act:lang",
+            Category = en ? "Appearance" : "外观",
+            Title = en ? "Switch UI Language to Simplified Chinese (中文)" : "切换界面语言为英文 (English)",
+            Subtitle = en ? "Instant bilingual UI switch persisted in settings.json" : "零重启切换全界面中英文",
+            SearchKeywords = "language english chinese i18n 语言 英文 中文",
+            Execute = () => BtnLangToggle_Click(this, new RoutedEventArgs())
+        });
+        cmds.Add(new PaletteCommandItem
+        {
+            Id = "act:history",
+            Category = en ? "Audit" : "审计",
+            Title = en ? "Open Cleanup History & Space Trend Chart" : "查看清理历史与空间释放趋势图",
+            Subtitle = en ? "Inspect past JSON audit logs and cumulative space reclaimed" : "查看最近 12 次释放柱状趋势与完整 JSON 审计日志",
+            SearchKeywords = "history logs trend chart 历史 趋势 日志",
+            Execute = () => BtnShowHistory_Click(this, new RoutedEventArgs())
+        });
+        cmds.Add(new PaletteCommandItem
+        {
+            Id = "act:settings",
+            Category = en ? "Settings" : "设置",
+            Title = en ? "Rules, Whitelist, Custom Workspaces & Backup Import/Export" : "规则阈值、白名单、自定义工作区与配置导入/导出",
+            Subtitle = en ? "Configure thresholds, tray alerts, custom roots, and JSON backups" : "管理保留天数、托盘低空间预警、工作区与配置备份",
+            SearchKeywords = "settings whitelist rules import export backup 设置 规则 白名单 导出 导入",
+            CanExecute = () => !_isCleaning,
+            Execute = () => BtnShowSettings_Click(this, new RoutedEventArgs())
+        });
+        cmds.Add(new PaletteCommandItem
+        {
+            Id = "act:export-md",
+            Category = en ? "Audit" : "审计",
+            Title = en ? "Export Current Zone Audit Report (Markdown)" : "导出当前专区 Markdown 体检报告",
+            Subtitle = en ? "Save full read-only audit table to reports directory" : "保存当前专区的分级明细与路径表",
+            SearchKeywords = "export report markdown 导出 报告",
+            CanExecute = () => !_isCleaning && !_scanningZones.Contains(_currentZone),
+            Execute = () => BtnExportReport_Click(this, new RoutedEventArgs())
+        });
+        cmds.Add(new PaletteCommandItem
+        {
+            Id = "act:recycle",
+            Category = en ? "System" : "系统",
+            Title = en ? "Open Windows Recycle Bin" : "打开 Windows 回收站",
+            Subtitle = en ? "Review or restore recycled AI workspace folders" : "查看、还原或清空移入回收站的文件与目录",
+            SearchKeywords = "recycle bin trash 回收站",
+            Execute = () => BtnOpenRecycleBin_Click(this, new RoutedEventArgs())
+        });
+        cmds.Add(new PaletteCommandItem
+        {
+            Id = "act:update",
+            Category = en ? "System" : "系统",
+            Title = en ? "Check for Latest GitHub Release (Manual Only)" : "手动检查 GitHub 最新版本",
+            Subtitle = en ? "Zero background telemetry — checks official repository only when clicked" : "零后台联网；仅在主动点击时核验官方仓库最新 Release",
+            SearchKeywords = "update release github version 检查更新 版本",
+            CanExecute = () => !_checkingUpdate,
+            Execute = () => _ = CheckForUpdatesAsync()
+        });
+
+        CommandPaletteDialog.Show(this, cmds);
+    }
+
+    private void BtnSelectUnlockedOffline_Click(object sender, RoutedEventArgs e)
+    {
+        if (GridCandidates.ItemsSource is not IEnumerable<CleanCandidate> visible) return;
+        int cnt = 0;
+        foreach (var c in visible)
+        {
+            if (c.Tier == CleanTier.OfflineCache && c.CanSelect && !c.IsReadOnlyDiagnostic)
+            {
+                c.IsSelected = true;
+                cnt++;
+            }
+        }
+        UpdateCleanButtonState();
+        TxtStatusLine.Text = Loc.IsEnglish
+            ? (cnt > 0 ? $"Selected {cnt} unlocked offline cache item(s) in current view." : "No unlocked offline caches visible.")
+            : (cnt > 0 ? $"已勾选当前视图中 {cnt} 项已解锁的离线缓存（保留登录态与目录骨架）。" : "当前视图中暂无已解锁的离线缓存。");
+    }
+
+    private void BtnCopyOfficialCmd_Click(object sender, RoutedEventArgs e)
+    {
+        if (GridCandidates.SelectedItem is not CleanCandidate item || !item.HasOfficialCommand) return;
+        try
+        {
+            Clipboard.SetText(item.OfficialCommand);
+            TxtStatusLine.Text = Loc.IsEnglish
+                ? $"Copied official CLI command: {item.OfficialCommand}"
+                : $"已复制官方安全维护命令：{item.OfficialCommand}（可在终端中手动执行）";
+        }
+        catch { }
+    }
+
+    private void BadgeVersion_Click(object sender, MouseButtonEventArgs e) => _ = CheckForUpdatesAsync();
+
+    private async Task CheckForUpdatesAsync()
+    {
+        if (_checkingUpdate) return;
+        _checkingUpdate = true;
+        TxtStatusLine.Text = Loc.IsEnglish
+            ? "Checking official GitHub Releases for updates..."
+            : "正在核验 GitHub 官方仓库最新版本...";
+        try
+        {
+            var res = await UpdateCheckService.CheckLatestAsync();
+            TxtStatusLine.Text = res.Message;
+            if (res.Succeeded && res.HasUpdate)
+            {
+                var ans = MessageBox.Show(this, res.Message, Loc.T("BtnCheckUpdate"), MessageBoxButton.YesNo, MessageBoxImage.Information);
+                if (ans == MessageBoxResult.Yes)
+                {
+                    try { Process.Start(new ProcessStartInfo(res.ReleaseUrl) { UseShellExecute = true }); } catch { }
+                }
+            }
+            else
+            {
+                MessageBox.Show(this, res.Message, Loc.T("BtnCheckUpdate"), MessageBoxButton.OK,
+                    res.Succeeded ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            }
+        }
+        finally
+        {
+            _checkingUpdate = false;
+        }
+    }
+
+    private void Window_DragOver(object sender, DragEventArgs e)
+    {
+        if (!_isCleaning && e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            e.Effects = DragDropEffects.Copy;
+            DropOverlay.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            e.Effects = DragDropEffects.None;
+            DropOverlay.Visibility = Visibility.Collapsed;
+        }
+        e.Handled = true;
+    }
+
+    private void Window_DragLeave(object sender, DragEventArgs e)
+    {
+        DropOverlay.Visibility = Visibility.Collapsed;
+    }
+
+    private async void Window_Drop(object sender, DragEventArgs e)
+    {
+        DropOverlay.Visibility = Visibility.Collapsed;
+        if (_isCleaning || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] dropped || dropped.Length == 0) return;
+
+        string raw = dropped[0];
+        if (!SafetyGuard.TryValidateLocalDroppedFolder(raw, out var validDir, out var err))
+        {
+            TxtStatusLine.Text = err;
+            MessageBox.Show(this, err, Loc.IsEnglish ? "Space Radar Guard" : "空间雷达安全拦截", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        string title = Path.GetFileName(validDir.TrimEnd('\\')) is { Length: > 0 } leaf ? leaf : validDir;
+        if (GlassDialogs.ShowSpaceMapDialog(this, validDir, title, startInTreemap: true))
+            await ScanSingleZoneAsync(_currentZone);
+    }
+
     private void BtnLangToggle_Click(object sender, RoutedEventArgs e)
     {
         string nextLang = Loc.IsEnglish ? "zh-CN" : "en-US";
@@ -1527,9 +1911,14 @@ public partial class MainWindow : Window
         if (_isCleaning) return;
         if (GlassDialogs.ShowSettingsAndWhitelistDialog(this))
         {
+            var latest = SettingsStore.Load();
+            Loc.SetLanguage(latest.UiLanguage);
+            ThemeManager.ApplyTheme(latest.UiTheme);
+            ApplyLocalization();
+            SyncThemeButtonAndVisuals();
             RefreshPolicyButtonLabel();
             RefreshSidebarDetectionGroups();
-            _trayService?.SyncWithSettings(SettingsStore.Load(), suppressForQa: !string.IsNullOrWhiteSpace(_qaCaptureDir));
+            _trayService?.SyncWithSettings(latest, suppressForQa: !string.IsNullOrWhiteSpace(_qaCaptureDir));
             var procs = await RefreshAllProcessBadgesAsync(syncOfflineLocks: false);
             await Task.WhenAll(ZoneCatalog.All.Select(def =>
                 ScanSingleZoneAsync(def.Id, silent: true, preloadedProc: procs[def.Id])));

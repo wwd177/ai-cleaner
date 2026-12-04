@@ -69,6 +69,9 @@ public sealed class CleanCandidate : INotifyPropertyChanged
     public bool IsReadOnlyDiagnostic { get; set; }
     public bool EnforceActive72hFloor { get; set; } = true;
     public string ActionHint { get; set; } = "";
+    /// <summary>Optional official CLI maintenance command for strictly read-only items (copyable by user, never auto-executed).</summary>
+    public string OfficialCommand { get; set; } = "";
+    public bool HasOfficialCommand => !string.IsNullOrWhiteSpace(OfficialCommand);
     /// <summary>Optional specific process owner name for multi-product zones (e.g. "Cursor" / "Windsurf" / "Trae").</summary>
     public string ProcessOwnerTag { get; set; } = "";
 
@@ -128,6 +131,13 @@ public sealed class CleanCandidate : INotifyPropertyChanged
         OnPropertyChanged(nameof(TierBadge));
         OnPropertyChanged(nameof(SizeText));
         OnPropertyChanged(nameof(VerdictImpactText));
+    }
+
+    public void NotifyThemeChanged()
+    {
+        OnPropertyChanged(nameof(TierColorHex));
+        OnPropertyChanged(nameof(TierBorderHex));
+        OnPropertyChanged(nameof(TierInkHex));
     }
 
     public bool IsSelected
@@ -235,11 +245,24 @@ public sealed class CleanCandidate : INotifyPropertyChanged
         }
     }
 
-    // Frosted White-Blue Light Glass Pill Colors (High Legibility WCAG AA+)
+    // Dual-Theme Frosted Glass Pill Colors (High Legibility WCAG AA+ in Glacier Light & Midnight Aurora Dark)
     public string TierColorHex
     {
         get
         {
+            if (ThemeManager.IsDark)
+            {
+                if (IsUserWhitelisted) return "#162E52";
+                if (IsReadOnlyDiagnostic) return "#123438";
+                return Tier switch
+                {
+                    CleanTier.SafeOnline => "#11362A",
+                    CleanTier.RecycleCandidate => IsRecommended ? "#3E2C12" : "#352814",
+                    CleanTier.OfflineCache => CanSelect ? "#202657" : "#1E2B42",
+                    CleanTier.ProtectedSkipped => "#3F1B26",
+                    _ => "#1A2945"
+                };
+            }
             if (IsUserWhitelisted) return "#E6F3FF";
             if (IsReadOnlyDiagnostic) return "#E6F7F7";
             return Tier switch
@@ -257,6 +280,19 @@ public sealed class CleanCandidate : INotifyPropertyChanged
     {
         get
         {
+            if (ThemeManager.IsDark)
+            {
+                if (IsUserWhitelisted) return "#366AB5";
+                if (IsReadOnlyDiagnostic) return "#227875";
+                return Tier switch
+                {
+                    CleanTier.SafeOnline => "#1E785B",
+                    CleanTier.RecycleCandidate => IsRecommended ? "#A8741C" : "#8A621B",
+                    CleanTier.OfflineCache => CanSelect ? "#4B56B8" : "#364A6E",
+                    CleanTier.ProtectedSkipped => "#9B344D",
+                    _ => "#344E78"
+                };
+            }
             if (IsUserWhitelisted) return "#A7D0FC";
             if (IsReadOnlyDiagnostic) return "#99E0DC";
             return Tier switch
@@ -274,6 +310,19 @@ public sealed class CleanCandidate : INotifyPropertyChanged
     {
         get
         {
+            if (ThemeManager.IsDark)
+            {
+                if (IsUserWhitelisted) return "#93C5FD";
+                if (IsReadOnlyDiagnostic) return "#5EEAD4";
+                return Tier switch
+                {
+                    CleanTier.SafeOnline => "#34D399",
+                    CleanTier.RecycleCandidate => "#FCD34D",
+                    CleanTier.OfflineCache => CanSelect ? "#A5B4FC" : "#94A8C7",
+                    CleanTier.ProtectedSkipped => "#FDA4AF",
+                    _ => "#CBD5E1"
+                };
+            }
             if (IsUserWhitelisted) return "#1B5BB8";
             if (IsReadOnlyDiagnostic) return "#0F766E";
             return Tier switch
@@ -399,13 +448,19 @@ public sealed class ZoneSidebarItem : INotifyPropertyChanged
     public required ZoneDefinition Definition { get; init; }
     public ZoneId Zone => Definition.Id;
     public string ShortName => Definition.LocalizedShortName;
-    public string AccentHex => Definition.AccentHex;
-    public string IconBgHex => Definition.IconBgHex;
+    public string AccentHex => ThemeManager.IsDark ? Definition.DarkAccentHex : Definition.AccentHex;
+    public string IconBgHex => ThemeManager.IsDark ? Definition.DarkIconBgHex : Definition.IconBgHex;
     public string IconPathData => Definition.IconPathData;
     public bool IconFillMode => Definition.IconFillMode;
     public bool IsReadOnlyZone => Definition.IsReadOnlyZone;
 
     public void NotifyLocalizationChanged() => OnPropertyChanged(nameof(ShortName));
+    public void NotifyThemeChanged()
+    {
+        OnPropertyChanged(nameof(AccentHex));
+        OnPropertyChanged(nameof(IconBgHex));
+        OnPropertyChanged(nameof(DotColorHex));
+    }
 
     public bool IsSelected
     {

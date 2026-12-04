@@ -770,9 +770,71 @@ public static class ZoneScanner
         return report;
     }
 
-    // === ZONE 4: Claude Code (v3.0 Strictly Read-Only Diagnostic Mode — ZERO Deletions!) ===
-    private static ZoneScanReport ScanClaudeCode(ZoneProcessInfo proc, CancellationToken ct) =>
-        ScanClaudeDirectory(Path.Combine(UserHome, ".claude"), proc, ct);
+    // === ZONE 4: Claude Code & Claude Desktop (Strictly Read-Only Diagnostic Mode — ZERO Deletions!) ===
+    private static ZoneScanReport ScanClaudeCode(ZoneProcessInfo proc, CancellationToken ct)
+    {
+        var report = ScanClaudeDirectory(Path.Combine(UserHome, ".claude"), proc, ct);
+        AppendClaudeDesktopDiagnostics(report, ct);
+        report.Candidates = report.Candidates
+            .OrderByDescending(c => c.SizeBytes)
+            .ThenBy(c => c.Title, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return report;
+    }
+
+    private static void AppendClaudeDesktopDiagnostics(ZoneScanReport report, CancellationToken ct)
+    {
+        var list = report.Candidates;
+        void AddClaudeDesktopDir(string title, string category, string path, string reason, string officialCmd = "")
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!Directory.Exists(path) || SafetyGuard.HasReparsePointInChain(path)) return;
+            var st = SafetyGuard.MeasureDirectory(path, ct);
+            report.AccessDeniedCount += st.AccessDeniedCount;
+            if (st.TotalBytes <= 0 && st.FileCount == 0) return;
+            list.Add(new CleanCandidate
+            {
+                Zone = ZoneId.ClaudeCode,
+                Tier = CleanTier.ProtectedSkipped,
+                ActionType = CleanActionType.None,
+                IsReadOnlyDiagnostic = true,
+                Title = title,
+                Category = category,
+                Path = path,
+                SizeBytes = st.TotalBytes,
+                FileCount = st.FileCount,
+                JunctionCount = st.JunctionCount,
+                NewestWriteLocal = st.NewestWriteUtc == DateTime.MinValue ? Directory.GetLastWriteTime(path) : st.NewestWriteUtc.ToLocalTime(),
+                CanSelect = false,
+                OfficialCommand = officialCmd,
+                Reason = reason,
+                ActionHint = "严格只读诊断（0 自动删除）"
+            });
+        }
+
+        string claudeAppData = Path.Combine(Roaming, "Claude");
+        if (Directory.Exists(claudeAppData) && !SafetyGuard.HasReparsePointInChain(claudeAppData))
+        {
+            AddClaudeDesktopDir("Claude Desktop 沙盒虚机镜像 (vm_bundles)", "桌面端虚机雷达",
+                Path.Combine(claudeAppData, "vm_bundles"),
+                "只读盘点：Claude Desktop / Cowork 隔离沙盒虚拟盘（常膨胀至 10–20 GB）；完全退出 Claude 后可手动移除，重启会自动重建且不影响账号与聊天历史",
+                "explorer \"%APPDATA%\\Claude\"");
+            AddClaudeDesktopDir("Claude Desktop 浏览器缓存 (Cache / Code Cache)", "桌面端缓存雷达",
+                Path.Combine(claudeAppData, "Cache"),
+                "只读盘点：Electron 网页渲染缓存；完全退出 Claude Desktop 后可手动清理（保留 claude_desktop_config.json 与登录态）");
+            AddClaudeDesktopDir("Claude Desktop 脚本缓存 (Code Cache)", "桌面端缓存雷达",
+                Path.Combine(claudeAppData, "Code Cache"),
+                "只读盘点：Electron V8 字节码缓存；退出桌面端后可安全清理");
+            AddClaudeDesktopDir("Claude Desktop GPU 缓存 (GPUCache)", "桌面端缓存雷达",
+                Path.Combine(claudeAppData, "GPUCache"),
+                "只读盘点：着色器与图形渲染缓存；退出桌面端后可安全清理");
+        }
+
+        string claudeVersions = Path.Combine(UserHome, @".local\share\claude\versions");
+        AddClaudeDesktopDir(@"Claude CLI 历史版本 (.local\share\claude\versions)", "历史版本雷达",
+            claudeVersions,
+            "只读盘点：Claude CLI 自动更新累积的历史二进制版本；可用「空间雷达 · Treemap」查看各版本占用");
+    }
 
     /// <summary>Testable entry point for Claude Code strict read-only diagnostic scanning (never traverses junctions, submits ZERO deletable candidates).</summary>
     public static ZoneScanReport ScanClaudeDirectory(string claudeRoot, ZoneProcessInfo proc, CancellationToken ct = default)
@@ -931,9 +993,15 @@ public static class ZoneScanner
             14, "超过 14 天的 Node npm 下载缓存");
         AddSharedPkgCache(@"NPM 全局下载缓存 (AppData\Roaming\npm-cache)", Path.Combine(Roaming, "npm-cache"),
             14, "超过 14 天的 Node npm 下载缓存");
+        AddSharedPkgCache(@"NuGet HTTP 下载缓存 (AppData\Local\NuGet\v3-cache)", Path.Combine(LocalApp, @"NuGet\v3-cache"),
+            14, "超过 14 天的 .NET NuGet v3 HTTP 下载缓存（不触碰全局 .nuget\\packages 已还原包）");
+        AddSharedPkgCache(@"NuGet 临时缓存 (AppData\Local\NuGet\Cache)", Path.Combine(LocalApp, @"NuGet\Cache"),
+            14, "超过 14 天的 .NET NuGet 临时下载缓存");
+        AddSharedPkgCache(@"Go 编译产物缓存 (AppData\Local\go-build)", Path.Combine(LocalApp, "go-build"),
+            14, "超过 14 天的 Go 增量编译缓存（不触碰 go\\pkg\\mod 模块库，下次编译自动重建）");
 
         // 2. Strictly Read-Only Diagnostic Radar (NEVER auto-deleted, NEVER counted in reclaimable bytes!)
-        void AddReadOnlyRadarDir(string title, string category, string path, string reason)
+        void AddReadOnlyRadarDir(string title, string category, string path, string reason, string officialCmd = "")
         {
             ct.ThrowIfCancellationRequested();
             if (!Directory.Exists(path)) return;
@@ -951,6 +1019,7 @@ public static class ZoneScanner
                     SizeBytes = 0,
                     JunctionCount = 1,
                     CanSelect = false,
+                    OfficialCommand = officialCmd,
                     Reason = "目录或其祖先链含 NTFS 目录联接，仅记录不穿越",
                     ActionHint = "只读雷达"
                 });
@@ -973,15 +1042,39 @@ public static class ZoneScanner
                 JunctionCount = st.JunctionCount,
                 NewestWriteLocal = st.NewestWriteUtc == DateTime.MinValue ? Directory.GetLastWriteTime(path) : st.NewestWriteUtc.ToLocalTime(),
                 CanSelect = false,
+                OfficialCommand = officialCmd,
                 Reason = reason,
                 ActionHint = "仅限只读空间雷达查看，不参与自动清理"
             });
         }
 
-        // pnpm store: hardlinked content-addressable store — NEVER sweep!
+        // pnpm & Bun stores: may use NTFS hardlinks — NEVER raw-sweep! Provide official prune commands.
         AddReadOnlyRadarDir(@"pnpm 内容寻址库 (AppData\Local\pnpm\store)", "硬链接只读雷达",
             Path.Combine(LocalApp, @"pnpm\store"),
-            "只读诊断（不计入可释放量）：pnpm 使用 NTFS 硬链接，直接删文件会破坏离线安装且虚报释放空间；如需瘦身请在终端手动执行 pnpm store prune");
+            "只读诊断（不计入可释放量）：pnpm 使用 NTFS 硬链接，直接删文件会破坏离线安装且虚报释放空间；建议点「复制维护命令」在终端执行 pnpm store prune",
+            "pnpm store prune");
+        AddReadOnlyRadarDir(@"Bun 全局包缓存 (.bun\install\cache)", "硬链接只读雷达",
+            Path.Combine(UserHome, @".bun\install\cache"),
+            "只读诊断：Windows 下 Bun 安装缓存可能与项目 node_modules 共享硬链接，建议通过官方命令 bun pm cache rm 安全清理",
+            "bun pm cache rm");
+
+        // Modern language package/registry stores (strictly read-only + official CLI commands)
+        AddReadOnlyRadarDir(@"NuGet 全局包库 (.nuget\packages)", "开发依赖雷达",
+            Path.Combine(UserHome, @".nuget\packages"),
+            "只读诊断：.NET 项目全局还原包库，断网时依赖此缓存；如需全面清理建议运行官方命令 dotnet nuget locals all --clear",
+            "dotnet nuget locals all --clear");
+        AddReadOnlyRadarDir(@"Cargo Rust 注册表缓存 (.cargo\registry)", "开发依赖雷达",
+            Path.Combine(UserHome, @".cargo\registry"),
+            "只读诊断：Rust crates 下载与索引缓存；清理单项目构建产物请在项目内执行 cargo clean",
+            "cargo clean");
+        AddReadOnlyRadarDir(@"Gradle 依赖与构建缓存 (.gradle\caches)", "开发依赖雷达",
+            Path.Combine(UserHome, @".gradle\caches"),
+            "只读诊断：Java / Android / Kotlin 依赖缓存；清理前需先停止后台守护进程 gradle --stop",
+            "gradle --stop");
+        AddReadOnlyRadarDir(@"Go 模块缓存 (go\pkg\mod)", "开发依赖雷达",
+            Path.Combine(UserHome, @"go\pkg\mod"),
+            "只读诊断：Go 已下载模块库，清空后下次编译会重新拉取；官方命令 go clean -modcache",
+            "go clean -modcache");
 
         // Playwright & Puppeteer: pinned browser revisions — NEVER delete by age!
         string pwDir = Path.Combine(LocalApp, "ms-playwright");
@@ -997,23 +1090,28 @@ public static class ZoneScanner
                 var revs = new DirectoryInfo(pwDir).EnumerateDirectories().Select(d => d.Name).Take(6).ToList();
                 string revHint = revs.Count > 0 ? $"（已安装：{string.Join(", ", revs)}{(revs.Count >= 6 ? "..." : "")}）" : "";
                 AddReadOnlyRadarDir($"Playwright 浏览器运行时{revHint}", "浏览器只读雷达", pwDir,
-                    "只读盘点：旧版本浏览器可能是其他项目锁定的离线测试依赖，严禁按天数自动删除；请用「空间雷达」按需核查");
+                    "只读盘点：旧版本浏览器可能是其他项目锁定的离线测试依赖，严禁按天数自动删除；请用「空间雷达 · Treemap」按需核查");
             }
         }
         AddReadOnlyRadarDir(@"Puppeteer 浏览器缓存 (.cache\puppeteer)", "浏览器只读雷达",
             Path.Combine(UserHome, @".cache\puppeteer"),
             "只读盘点：严禁按天数自动删除项目依赖的浏览器修订版");
 
-        // Local Model Caches: Hugging Face / ModelScope / Ollama / LM Studio — NEVER auto-delete weights or resumable .incomplete!
+        // Local Model Caches: Hugging Face / PyTorch / ModelScope / Ollama / LM Studio — NEVER auto-delete weights or resumable .incomplete!
         AddReadOnlyRadarDir(@"Hugging Face 模型缓存 (.cache\huggingface)", "本地模型雷达",
             Path.Combine(UserHome, @".cache\huggingface"),
-            "只读盘点：含模型权重、断点续传 .incomplete 与锁文件，严禁自动清理；可点「空间雷达」查看单个模型占用");
+            "只读盘点：含模型权重、断点续传 .incomplete 与锁文件，严禁自动清理；可点「空间雷达」或使用官方命令 hf cache delete 交互式删除旧修订",
+            "hf cache delete");
+        AddReadOnlyRadarDir(@"PyTorch 模型权重缓存 (.cache\torch)", "本地模型雷达",
+            Path.Combine(UserHome, @".cache\torch"),
+            "只读盘点：PyTorch Hub 与预训练模型权重缓存，严禁自动删除；可用「空间雷达 · Treemap」查看大权重文件");
         AddReadOnlyRadarDir(@"ModelScope 模型缓存 (.cache\modelscope)", "本地模型雷达",
             Path.Combine(UserHome, @".cache\modelscope"),
             "只读盘点：本地模型权重与下载暂存，严禁自动删除");
         AddReadOnlyRadarDir(@"Ollama 本地模型库 (.ollama\models)", "本地模型雷达",
             Path.Combine(UserHome, @".ollama\models"),
-            "只读盘点：如需移除旧模型请使用官方命令 ollama rm <model>");
+            "只读盘点：如需移除旧模型请先查看 ollama list，再执行 ollama rm <model>",
+            "ollama list");
         AddReadOnlyRadarDir(@"LM Studio 本地模型 (.cache\lm-studio)", "本地模型雷达",
             Path.Combine(UserHome, @".cache\lm-studio"),
             "只读盘点：本地模型权重库，请使用 LM Studio 内置管理卸载");
@@ -1379,6 +1477,9 @@ public static class ZoneScanner
                     FileCount = 1,
                     NewestWriteLocal = fi.LastWriteTime,
                     CanSelect = false,
+                    OfficialCommand = labelPrefix.Contains("Docker", StringComparison.OrdinalIgnoreCase)
+                        ? "docker system prune && wsl --shutdown"
+                        : "wsl --shutdown",
                     Reason = "严格只读诊断：展示文件逻辑大小（稀疏虚拟盘实际占用可能更小，不计入可释放量）；安全压缩步骤：先在终端运行 wsl --shutdown，再执行 Optimize-VHD -Mode Full 或 diskpart compact vdisk（绝不直接删文件！）",
                     ActionHint = "只读虚拟盘巡检（绝不删除）"
                 });

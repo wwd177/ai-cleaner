@@ -1,11 +1,11 @@
 <Window x:Class="AICleaner.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="AI 清理助手 v3.2.1 · 跨平台 AI 生态安全维护"
-        Width="1280" Height="840" MinWidth="1060" MinHeight="680"
+        Title="AI 清理助手 v3.3.0 · 跨平台 AI 生态安全维护"
+        Width="1310" Height="850" MinWidth="1080" MinHeight="690"
         WindowStartupLocation="CenterScreen"
-        Background="#EAF3FF"
-        Foreground="{StaticResource InkPrimary}"
+        Background="{DynamicResource BgCanvas}"
+        Foreground="{DynamicResource InkPrimary}"
         FontFamily="{StaticResource AppFont}"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
@@ -13,18 +13,25 @@
         TextOptions.TextRenderingMode="ClearType"
         TextOptions.TextHintingMode="Fixed"
         RenderOptions.ClearTypeHint="Enabled"
+        AllowDrop="True"
+        DragEnter="Window_DragOver"
+        DragOver="Window_DragOver"
+        DragLeave="Window_DragLeave"
+        Drop="Window_Drop"
         PreviewKeyDown="Window_PreviewKeyDown"
         Icon="app.ico">
 
     <Window.Resources>
         <DataTemplate x:Key="ZoneCardTemplate">
             <Grid Margin="0,0,0,5.5" Cursor="Hand" Tag="{Binding Zone}" MouseLeftButtonUp="ZoneCard_Dynamic_Click">
-                <Border x:Name="ShadowBorder" Background="{StaticResource GlassLiftShadow}" CornerRadius="12"
+                <Border x:Name="ShadowBorder" Background="{DynamicResource GlassLiftShadow}" CornerRadius="12"
                         Margin="2,2.5,2,-1.5" IsHitTestVisible="False"/>
-                <Border x:Name="CardBorder" Background="{StaticResource GlassCardBrush}"
-                        BorderBrush="{StaticResource BorderGlass}" BorderThickness="1"
+                <Border x:Name="CardBorder" Background="{DynamicResource GlassCardBrush}"
+                        BorderBrush="{DynamicResource BorderGlass}" BorderThickness="1"
                         CornerRadius="11" Padding="11,7">
                     <Grid>
+                        <Border Height="1" VerticalAlignment="Top" Margin="6,-7,6,0"
+                                Background="{DynamicResource BorderHighlight}" IsHitTestVisible="False"/>
                         <Border x:Name="AccentStripe" Width="3.5" CornerRadius="2" Background="{Binding AccentHex}"
                                 HorizontalAlignment="Left" Margin="-5.5,1,0,1" Visibility="Collapsed"/>
                         <StackPanel>
@@ -37,12 +44,12 @@
                                               StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                                     </Border>
                                     <TextBlock Text="{Binding ShortName}" FontSize="13" FontWeight="Bold"
-                                               Foreground="{StaticResource InkPrimary}" VerticalAlignment="Center"/>
+                                               Foreground="{DynamicResource InkPrimary}" VerticalAlignment="Center"/>
                                 </StackPanel>
                                 <Border Width="7.5" Height="7.5" CornerRadius="4" Background="{Binding DotColorHex}"
                                         HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
-                            <TextBlock Text="{Binding ProcText}" FontSize="11" Foreground="{StaticResource InkSecondary}"
+                            <TextBlock Text="{Binding ProcText}" FontSize="11" Foreground="{DynamicResource InkSecondary}"
                                        Margin="27,1.5,0,0" TextTrimming="CharacterEllipsis"/>
                             <TextBlock Text="{Binding SummaryText}" FontSize="11" FontWeight="SemiBold"
                                        Foreground="{Binding AccentHex}" Margin="27,1,0,0" TextTrimming="CharacterEllipsis"/>
@@ -56,8 +63,8 @@
                     <Setter TargetName="ZoneIcon" Property="Stroke" Value="{x:Null}"/>
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsSelected}" Value="True">
-                    <Setter TargetName="ShadowBorder" Property="Background" Value="{StaticResource GlassLiftShadowActive}"/>
-                    <Setter TargetName="CardBorder" Property="Background" Value="{StaticResource ActiveZoneBrush}"/>
+                    <Setter TargetName="ShadowBorder" Property="Background" Value="{DynamicResource GlassLiftShadowActive}"/>
+                    <Setter TargetName="CardBorder" Property="Background" Value="{DynamicResource ActiveZoneBrush}"/>
                     <Setter TargetName="CardBorder" Property="BorderBrush" Value="{Binding AccentHex}"/>
                     <Setter TargetName="CardBorder" Property="BorderThickness" Value="1.6"/>
                     <Setter TargetName="AccentStripe" Property="Visibility" Value="Visible"/>
@@ -66,74 +73,43 @@
         </DataTemplate>
     </Window.Resources>
 
-    <Grid RenderOptions.ClearTypeHint="Enabled">
-        <!-- LAYER 0: Luminous Glacier-White & Sky-Blue Ambient Glass Backdrop -->
-        <Grid.Background>
-            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                <GradientStop Color="#F4F9FF" Offset="0"/>
-                <GradientStop Color="#DFEEFF" Offset="0.48"/>
-                <GradientStop Color="#EBF4FF" Offset="1"/>
-            </LinearGradientBrush>
-        </Grid.Background>
-
-        <!-- Ambient Soft Sky/Cobalt/Cyan Refraction Orbs (Cached in VRAM via BitmapCache -> 0ms redraw!) -->
+    <Grid Background="{DynamicResource WindowCanvasBrush}" RenderOptions.ClearTypeHint="Enabled">
+        <!-- LAYER 0: Ambient Refraction Orbs (Cached in VRAM via BitmapCache -> 0ms redraw!) -->
         <Canvas IsHitTestVisible="False" ClipToBounds="True" CacheMode="BitmapCache">
-            <Ellipse Width="580" Height="580" Canvas.Left="-140" Canvas.Top="-160">
-                <Ellipse.Fill>
-                    <RadialGradientBrush>
-                        <GradientStop Color="#5238BDF8" Offset="0"/>
-                        <GradientStop Color="#1C60A5FA" Offset="0.55"/>
-                        <GradientStop Color="#0038BDF8" Offset="1"/>
-                    </RadialGradientBrush>
-                </Ellipse.Fill>
-            </Ellipse>
-            <Ellipse Width="640" Height="640" Canvas.Left="700" Canvas.Top="-200">
-                <Ellipse.Fill>
-                    <RadialGradientBrush>
-                        <GradientStop Color="#443B82F6" Offset="0"/>
-                        <GradientStop Color="#186366F1" Offset="0.55"/>
-                        <GradientStop Color="#003B82F6" Offset="1"/>
-                    </RadialGradientBrush>
-                </Ellipse.Fill>
-            </Ellipse>
-            <Ellipse Width="600" Height="600" Canvas.Left="320" Canvas.Top="480">
-                <Ellipse.Fill>
-                    <RadialGradientBrush>
-                        <GradientStop Color="#487DD3FC" Offset="0"/>
-                        <GradientStop Color="#1638BDF8" Offset="0.6"/>
-                        <GradientStop Color="#007DD3FC" Offset="1"/>
-                    </RadialGradientBrush>
-                </Ellipse.Fill>
-            </Ellipse>
+            <Ellipse Width="580" Height="580" Canvas.Left="-140" Canvas.Top="-160" Fill="{DynamicResource AmbientOrb1}"/>
+            <Ellipse Width="640" Height="640" Canvas.Left="720" Canvas.Top="-200" Fill="{DynamicResource AmbientOrb2}"/>
+            <Ellipse Width="600" Height="600" Canvas.Left="330" Canvas.Top="490" Fill="{DynamicResource AmbientOrb3}"/>
         </Canvas>
 
         <!-- LAYER 1: Main Split Content (ZERO Effects on text ancestors!) -->
         <Grid RenderOptions.ClearTypeHint="Enabled">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="290"/>
+                <ColumnDefinition Width="292"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
 
             <!-- LEFT FROSTED GLASS SIDEBAR -->
-            <Border Grid.Column="0" Background="{StaticResource GlassSidebar}"
-                    BorderBrush="#CFE2F8" BorderThickness="0,0,1,0"
+            <Border Grid.Column="0" Background="{DynamicResource GlassSidebar}"
+                    BorderBrush="{DynamicResource SidebarBorder}" BorderThickness="0,0,1,0"
                     RenderOptions.ClearTypeHint="Enabled">
                 <DockPanel LastChildFill="True" Margin="15,13,15,13">
 
-                    <!-- Brand Header -->
+                    <!-- Brand Header + Clickable Version Update Pill -->
                     <StackPanel DockPanel.Dock="Top" Margin="4,0,4,10">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Image Source="app-logo.png" Width="36" Height="36" Margin="0,0,10,0"
                                    RenderOptions.BitmapScalingMode="HighQuality"/>
                             <StackPanel VerticalAlignment="Center">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock x:Name="TxtBrandName" Text="AI 清理助手" FontSize="18" FontWeight="Bold" Foreground="{StaticResource InkPrimary}"/>
-                                    <Border Background="#E2F0FF" BorderBrush="#B4D5FA" BorderThickness="1"
-                                            CornerRadius="5" Padding="5,1" Margin="7,0,0,0" VerticalAlignment="Center">
-                                        <TextBlock Text="v3.2.1" FontSize="10.5" FontWeight="Bold" Foreground="#1D4ED8"/>
+                                    <TextBlock x:Name="TxtBrandName" Text="AI 清理助手" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource InkPrimary}"/>
+                                    <Border x:Name="BadgeVersion" Background="{DynamicResource GlassBadgeBg}" BorderBrush="{DynamicResource GlassBadgeBorder}"
+                                            BorderThickness="1" CornerRadius="5" Padding="5.5,1.5" Margin="7,0,0,0" VerticalAlignment="Center"
+                                            Cursor="Hand" MouseLeftButtonUp="BadgeVersion_Click"
+                                            ToolTip="点击手动检查 GitHub 最新版本（默认零后台联网）">
+                                        <TextBlock Text="v3.3.0" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource AccentBlue}"/>
                                     </Border>
                                 </StackPanel>
-                                <TextBlock x:Name="TxtBrandSub" Text="AI 生态 7 专区 · 零干扰安全维护" FontSize="11.5" Foreground="{StaticResource InkMuted}" Margin="0,1.5,0,0"/>
+                                <TextBlock x:Name="TxtBrandSub" Text="AI 生态 7 专区 · 零干扰安全维护" FontSize="11.5" Foreground="{DynamicResource InkMuted}" Margin="0,1.5,0,0"/>
                             </StackPanel>
                         </StackPanel>
                     </StackPanel>
@@ -141,40 +117,40 @@
                     <!-- Bottom Disk Space + 2x2 Utility Buttons -->
                     <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
                         <Grid Margin="0,0,0,8">
-                            <Border Background="{StaticResource GlassLiftShadow}" CornerRadius="14" Margin="2,3,2,-2" IsHitTestVisible="False"/>
-                            <Border Background="{StaticResource GlassCardBrush}" BorderBrush="#C4DCF8"
+                            <Border Background="{DynamicResource GlassLiftShadow}" CornerRadius="14" Margin="2,3,2,-2" IsHitTestVisible="False"/>
+                            <Border Background="{DynamicResource GlassCardBrush}" BorderBrush="{DynamicResource BorderGlass}"
                                     BorderThickness="1" CornerRadius="12" Padding="13,9.5">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,8">
-                                        <TextBlock x:Name="TxtDiskTitle" Text="磁盘可用空间" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkSecondary}"/>
+                                        <TextBlock x:Name="TxtDiskTitle" Text="磁盘可用空间" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource InkSecondary}"/>
                                         <TextBlock x:Name="TxtTotalFreed" Text="累计释放 0 B" FontSize="12" FontWeight="Bold"
-                                                   Foreground="#1D4ED8" HorizontalAlignment="Right"/>
+                                                   Foreground="{DynamicResource AccentBlue}" HorizontalAlignment="Right"/>
                                     </Grid>
                                     <Grid Margin="0,0,0,4">
-                                        <TextBlock x:Name="TxtDriveCLabel" Text="C 盘 (系统)" FontSize="12" Foreground="{StaticResource InkPrimary}"/>
+                                        <TextBlock x:Name="TxtDriveCLabel" Text="C 盘 (系统)" FontSize="12" Foreground="{DynamicResource InkPrimary}"/>
                                         <TextBlock x:Name="TxtDriveC" Text="读取中..." FontSize="12" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource InkSecondary}" HorizontalAlignment="Right"/>
+                                                   Foreground="{DynamicResource InkSecondary}" HorizontalAlignment="Right"/>
                                     </Grid>
-                                    <Border Height="6" CornerRadius="3" Background="#D8E8FA" Margin="0,0,0,9" ClipToBounds="True">
+                                    <Border Height="6" CornerRadius="3" Background="{DynamicResource GlassTrackBg}" Margin="0,0,0,9" ClipToBounds="True">
                                         <ProgressBar x:Name="BarDriveC" Height="6" Maximum="100" Value="50"
                                                      Background="Transparent" Foreground="#2563EB" BorderThickness="0"/>
                                     </Border>
                                     <StackPanel x:Name="PanelDrive2">
                                         <Grid Margin="0,0,0,4">
-                                            <TextBlock x:Name="TxtDrive2Label" Text="数据盘" FontSize="12" Foreground="{StaticResource InkPrimary}"/>
+                                            <TextBlock x:Name="TxtDrive2Label" Text="数据盘" FontSize="12" Foreground="{DynamicResource InkPrimary}"/>
                                             <TextBlock x:Name="TxtDriveF" Text="读取中..." FontSize="12" FontWeight="SemiBold"
-                                                       Foreground="{StaticResource InkSecondary}" HorizontalAlignment="Right"/>
+                                                       Foreground="{DynamicResource InkSecondary}" HorizontalAlignment="Right"/>
                                         </Grid>
-                                        <Border Height="6" CornerRadius="3" Background="#D8E8FA" ClipToBounds="True">
+                                        <Border Height="6" CornerRadius="3" Background="{DynamicResource GlassTrackBg}" ClipToBounds="True">
                                             <ProgressBar x:Name="BarDriveF" Height="6" Maximum="100" Value="40"
                                                          Background="Transparent" Foreground="#0EA5E9" BorderThickness="0"/>
                                         </Border>
                                     </StackPanel>
                                     <Grid Margin="0,8,0,0" Cursor="Hand" MouseLeftButtonUp="BtnOpenRecycleBin_Click"
                                           ToolTip="点击打开 Windows 回收站（移入回收站的文件清空后才会真正释放磁盘空间）">
-                                        <TextBlock x:Name="TxtRecycleLabel" Text="回收站占用" FontSize="11.5" Foreground="{StaticResource InkMuted}"/>
+                                        <TextBlock x:Name="TxtRecycleLabel" Text="回收站占用" FontSize="11.5" Foreground="{DynamicResource InkMuted}"/>
                                         <TextBlock x:Name="TxtRecycleBinSize" Text="读取中..." FontSize="11.5" FontWeight="SemiBold"
-                                                   Foreground="#0369A1" HorizontalAlignment="Right"/>
+                                                   Foreground="{DynamicResource AccentCyan}" HorizontalAlignment="Right"/>
                                     </Grid>
                                 </StackPanel>
                             </Border>
@@ -195,7 +171,7 @@
 
                             <Button Grid.Row="0" Grid.Column="0" Style="{StaticResource GlassBtn}" Click="BtnShowHistory_Click">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Path Data="M7,2 A5,5 0 1 1 2,7 M7,4 V7 L9.2,8.5" Stroke="#2563EB" StrokeThickness="1.5"
+                                    <Path Data="M7,2 A5,5 0 1 1 2,7 M7,4 V7 L9.2,8.5" Stroke="{DynamicResource AccentBlue}" StrokeThickness="1.5"
                                           Width="14" Height="14" Stretch="Uniform" Margin="0,0,6,0" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                                     <TextBlock x:Name="TxtBtnHistory" Text="清理历史" VerticalAlignment="Center"/>
                                 </StackPanel>
@@ -203,7 +179,7 @@
 
                             <Button x:Name="BtnSettingsSide" Grid.Row="0" Grid.Column="2" Style="{StaticResource GlassBtn}" Click="BtnShowSettings_Click">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Path Data="M2,4 H12 M2,10 H12 M5,2 V6 M9,8 V12" Stroke="#0284C7" StrokeThickness="1.5"
+                                    <Path Data="M2,4 H12 M2,10 H12 M5,2 V6 M9,8 V12" Stroke="{DynamicResource AccentCyan}" StrokeThickness="1.5"
                                           Width="14" Height="14" Stretch="Uniform" Margin="0,0,6,0" StrokeStartLineCap="Round"/>
                                     <TextBlock x:Name="TxtBtnSettings" Text="规则/白名单" VerticalAlignment="Center"/>
                                 </StackPanel>
@@ -211,7 +187,7 @@
 
                             <Button Grid.Row="2" Grid.Column="0" Style="{StaticResource GlassBtn}" Click="BtnOpenRecycleBin_Click">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Path Data="M3,4 H11 M5,4 V2.5 H9 V4 M4,4 L4.6,12 H9.4 L10,4" Stroke="#0A7A4E" StrokeThickness="1.4"
+                                    <Path Data="M3,4 H11 M5,4 V2.5 H9 V4 M4,4 L4.6,12 H9.4 L10,4" Stroke="{DynamicResource AccentGreen}" StrokeThickness="1.4"
                                           Width="14" Height="14" Stretch="Uniform" Margin="0,0,6,0" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                                     <TextBlock x:Name="TxtBtnRecycle" Text="打开回收站" VerticalAlignment="Center"/>
                                 </StackPanel>
@@ -219,7 +195,7 @@
 
                             <Button Grid.Row="2" Grid.Column="2" Style="{StaticResource GlassBtn}" Click="BtnShowRedlines_Click">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Path Data="M7,1.5 L12,3.5 V7.2 C12,10 9.8,12 7,13 C4.2,12 2,10 2,7.2 V3.5 Z" Stroke="#B4233C" StrokeThickness="1.4"
+                                    <Path Data="M7,1.5 L12,3.5 V7.2 C12,10 9.8,12 7,13 C4.2,12 2,10 2,7.2 V3.5 Z" Stroke="#E11D48" StrokeThickness="1.4"
                                           Width="14" Height="14" Stretch="Uniform" Margin="0,0,6,0" StrokeLineJoin="Round"/>
                                     <TextBlock x:Name="TxtBtnRedlines" Text="红线说明" VerticalAlignment="Center"/>
                                 </StackPanel>
@@ -227,18 +203,18 @@
                         </Grid>
                     </StackPanel>
 
-                    <!-- DYNAMIC FROSTED GLASS ZONE CARDS (Data-Driven + Auto-Detected Grouping!) -->
+                    <!-- DYNAMIC FROSTED GLASS ZONE CARDS -->
                     <DockPanel LastChildFill="True">
                         <TextBlock x:Name="TxtChooseZone" DockPanel.Dock="Top" Text="选择清理 / 诊断专区" FontSize="11.5" FontWeight="SemiBold"
-                                   Foreground="{StaticResource InkMuted}" Margin="4,0,0,6"/>
+                                   Foreground="{DynamicResource InkMuted}" Margin="4,0,0,6"/>
 
                         <StackPanel DockPanel.Dock="Bottom" Margin="0,5,0,0">
                             <Button x:Name="BtnScanAllZones" Style="{StaticResource GlassBtn}" Padding="12,5.5"
                                     Click="BtnScanAllZones_Click">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Path Data="M11.5,7 A4.5,4.5 0 1 1 10.2,3.8 M10.2,1.5 V4 H7.7" Stroke="#1D4ED8" StrokeThickness="1.6"
+                                    <Path Data="M11.5,7 A4.5,4.5 0 1 1 10.2,3.8 M10.2,1.5 V4 H7.7" Stroke="{DynamicResource AccentBlue}" StrokeThickness="1.6"
                                           Width="13.5" Height="13.5" Stretch="Uniform" Margin="0,0,7,0" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                                    <TextBlock x:Name="TxtBtnScanAll" Text="一键扫描全部专区" FontWeight="SemiBold" Foreground="#1D4ED8"/>
+                                    <TextBlock x:Name="TxtBtnScanAll" Text="一键扫描全部专区" FontWeight="SemiBold" Foreground="{DynamicResource AccentBlue}"/>
                                 </StackPanel>
                             </Button>
 
@@ -246,9 +222,9 @@
                                     Click="BtnQuickCleanAllSafe_Click"
                                     ToolTip="仅清理全部可写专区中的绿区在线安全项（绝不碰只读区/黄区/蓝区/红区），执行前弹出完整清单确认">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Path Data="M3,7 L5.8,9.8 L11,4.2" Stroke="#0A7A4E" StrokeThickness="1.8"
+                                    <Path Data="M3,7 L5.8,9.8 L11,4.2" Stroke="{DynamicResource AccentGreen}" StrokeThickness="1.8"
                                           Width="13" Height="13" Stretch="Uniform" Margin="0,0,7,0" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                                    <TextBlock x:Name="TxtQuickCleanAllSafe" Text="一键清全区绿区安全缓存" FontWeight="SemiBold" Foreground="#0A7A4E"/>
+                                    <TextBlock x:Name="TxtQuickCleanAllSafe" Text="一键清全区绿区安全缓存" FontWeight="SemiBold" Foreground="{DynamicResource AccentGreen}"/>
                                 </StackPanel>
                             </Button>
                         </StackPanel>
@@ -257,7 +233,7 @@
                             <StackPanel>
                                 <ItemsControl x:Name="ListActiveZones" ItemTemplate="{StaticResource ZoneCardTemplate}"/>
                                 <Expander x:Name="ExpUninstalledZones" Header="未检测到 / 其他专区" IsExpanded="False"
-                                          Visibility="Collapsed" FontSize="11.5" Foreground="{StaticResource InkMuted}"
+                                          Visibility="Collapsed" FontSize="11.5" Foreground="{DynamicResource InkMuted}"
                                           Margin="2,2,0,4">
                                     <ItemsControl x:Name="ListInactiveZones" Margin="0,6,0,0" ItemTemplate="{StaticResource ZoneCardTemplate}"/>
                                 </Expander>
@@ -268,19 +244,19 @@
             </Border>
 
             <!-- RIGHT MAIN FROSTED WORKSPACE -->
-            <DockPanel Grid.Column="1" Margin="24,18,24,16" RenderOptions.ClearTypeHint="Enabled">
+            <DockPanel Grid.Column="1" Margin="22,16,22,15" RenderOptions.ClearTypeHint="Enabled">
 
                 <!-- Header Row -->
-                <Grid DockPanel.Dock="Top" Margin="0,0,0,15">
+                <Grid DockPanel.Dock="Top" Margin="0,0,0,14">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
-                    <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                    <StackPanel Grid.Column="0" Margin="0,0,14,0">
                         <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock x:Name="TxtZoneTitle" Text="Antigravity 专区" FontSize="23" FontWeight="Bold"
-                                       Foreground="{StaticResource InkPrimary}" VerticalAlignment="Center"/>
+                                       Foreground="{DynamicResource InkPrimary}" VerticalAlignment="Center"/>
                             <Border x:Name="BadgeProcStatus" CornerRadius="13" Padding="11,4.5" Margin="12,2,0,0"
                                     Background="#E2F8EE" BorderBrush="#9EE2C4" BorderThickness="1" VerticalAlignment="Center">
                                 <TextBlock x:Name="TxtProcBadge" Text="检测中..." FontSize="12" FontWeight="SemiBold" Foreground="#0B7A4B"/>
@@ -288,111 +264,140 @@
                         </WrapPanel>
                         <TextBlock x:Name="TxtZoneSubtitle"
                                    Text="覆盖 Antigravity 客户端更新残留、运行缓存、崩溃/客户端日志、历史会话产物与离线浏览器缓存；硬保护 conversations 主对话库与登录态。"
-                                   FontSize="12.5" Foreground="{StaticResource InkSecondary}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                                   FontSize="12.5" Foreground="{DynamicResource InkSecondary}" Margin="0,5,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button x:Name="BtnOverviewDashboard" Style="{StaticResource GlassBtn}" Margin="0,0,7,0" Click="BtnOverviewDashboard_Click"
-                                ToolTip="汇总全部 7 个生态专区空间占用与 Top 10 空间大户排行">
+                        <Button x:Name="BtnCommandPalette" Style="{StaticResource GlassBtn}" Margin="0,0,5,0" Padding="8.5,5.5" Click="BtnCommandPalette_Click"
+                                ToolTip="打开全局快捷命令面板 (Ctrl+K) · 模糊直达全部专区与功能">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Path Data="M2,11 V6 M6,11 V3 M10,11 V7.5 M1.5,12 H12.5" Stroke="#4F46E5" StrokeThickness="1.6"
-                                      Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0" StrokeStartLineCap="Round"/>
-                                <TextBlock x:Name="TxtBtnOverview" Text="跨区总览" FontWeight="SemiBold" Foreground="#4338CA"/>
+                                <Path Data="M6,2 A4,4 0 1 1 2,6 A4,4 0 0 1 6,2 Z M9.2,9.2 L12,12" Stroke="{DynamicResource AccentBlue}" StrokeThickness="1.5"
+                                      Width="12" Height="12" Stretch="Uniform" Margin="0,0,4.5,0" StrokeStartLineCap="Round"/>
+                                <TextBlock x:Name="TxtBtnCmdPalette" Text="命令面板" FontSize="12"/>
+                                <Border Background="{DynamicResource GlassBadgeBg}" BorderBrush="{DynamicResource GlassBadgeBorder}" BorderThickness="1"
+                                        CornerRadius="4" Padding="4,0.5" Margin="4.5,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="Ctrl+K" FontSize="9.8" FontWeight="SemiBold" Foreground="{DynamicResource AccentBlue}"/>
+                                </Border>
                             </StackPanel>
                         </Button>
-                        <Button x:Name="BtnRescanZone" Style="{StaticResource GlassBtn}" Margin="0,0,7,0" Click="BtnRescanZone_Click">
+                        <Button x:Name="BtnOverviewDashboard" Style="{StaticResource GlassBtn}" Margin="0,0,5,0" Padding="8.5,5.5" Click="BtnOverviewDashboard_Click"
+                                ToolTip="汇总全部 7 个生态专区空间占用与 Top 10 空间大户排行 (Ctrl+D)">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Path Data="M11.5,7 A4.5,4.5 0 1 1 10.2,3.8 M10.2,1.5 V4 H7.7" Stroke="#2563EB" StrokeThickness="1.5"
-                                      Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                                <TextBlock x:Name="TxtBtnRescan" Text="重新扫描本区"/>
+                                <Path Data="M2,11 V6 M6,11 V3 M10,11 V7.5 M1.5,12 H12.5" Stroke="{DynamicResource AccentIndigo}" StrokeThickness="1.6"
+                                      Width="12.5" Height="12.5" Stretch="Uniform" Margin="0,0,4.5,0" StrokeStartLineCap="Round"/>
+                                <TextBlock x:Name="TxtBtnOverview" Text="跨区总览" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AccentIndigo}"/>
                             </StackPanel>
                         </Button>
-                        <Button x:Name="BtnExportReport" Style="{StaticResource GlassBtn}" Margin="0,0,7,0" Click="BtnExportReport_Click">
+                        <Button x:Name="BtnRescanZone" Style="{StaticResource GlassBtn}" Margin="0,0,5,0" Padding="8.5,5.5" Click="BtnRescanZone_Click">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Path Data="M7,2 V9.5 M4.2,6.8 L7,9.6 L9.8,6.8 M2.5,12 H11.5" Stroke="#0284C7" StrokeThickness="1.5"
-                                      Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                                <TextBlock x:Name="TxtBtnExport" Text="导出体检报告"/>
+                                <Path Data="M11.5,7 A4.5,4.5 0 1 1 10.2,3.8 M10.2,1.5 V4 H7.7" Stroke="{DynamicResource AccentBlue}" StrokeThickness="1.5"
+                                      Width="12.5" Height="12.5" Stretch="Uniform" Margin="0,0,4.5,0" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                <TextBlock x:Name="TxtBtnRescan" Text="重扫本区" FontSize="12"/>
                             </StackPanel>
                         </Button>
-                        <Button x:Name="BtnLangToggle" Content="EN" Style="{StaticResource GlassBtn}" Padding="9,6"
-                                FontWeight="Bold" Foreground="#1D4ED8" Click="BtnLangToggle_Click"
+                        <Button x:Name="BtnExportReport" Style="{StaticResource GlassBtn}" Margin="0,0,5,0" Padding="8.5,5.5" Click="BtnExportReport_Click">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Data="M7,2 V9.5 M4.2,6.8 L7,9.6 L9.8,6.8 M2.5,12 H11.5" Stroke="{DynamicResource AccentCyan}" StrokeThickness="1.5"
+                                      Width="12.5" Height="12.5" Stretch="Uniform" Margin="0,0,4.5,0" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                <TextBlock x:Name="TxtBtnExport" Text="导出报告" FontSize="12"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="BtnThemeToggle" Style="{StaticResource GlassBtn}" Margin="0,0,5,0" Padding="8.5,5.5" Click="BtnThemeToggle_Click"
+                                ToolTip="切换冰蓝浅色 / 午夜极光深色主题 (Ctrl+T)">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path x:Name="IconThemeGlyph" Data="M9.5,2.5 A5,5 0 1 0 11.5,9.5 A4,4 0 1 1 9.5,2.5 Z"
+                                      Stroke="{DynamicResource AccentIndigo}" StrokeThickness="1.5" Width="12.5" Height="12.5" Stretch="Uniform" Margin="0,0,4.5,0" StrokeLineJoin="Round"/>
+                                <TextBlock x:Name="TxtThemeToggle" Text="深色" FontSize="12" FontWeight="SemiBold"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="BtnLangToggle" Content="EN" Style="{StaticResource GlassBtn}" Padding="8.5,5.5"
+                                FontSize="12" FontWeight="Bold" Foreground="{DynamicResource AccentBlue}" Click="BtnLangToggle_Click"
                                 ToolTip="Switch UI Language / 切换中英文界面"/>
                     </StackPanel>
                 </Grid>
 
-                <!-- 3 FROSTED GLASS KPI CARDS (Sibling Shadow -> 100% Razor-Sharp ClearType!) -->
-                <Grid DockPanel.Dock="Top" Margin="0,0,0,13">
+                <!-- 3 FROSTED GLASS KPI CARDS (Sibling Shadow + Specular Top Highlight -> 100% Razor-Sharp ClearType!) -->
+                <Grid DockPanel.Dock="Top" Margin="0,0,0,12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="14"/>
+                        <ColumnDefinition Width="13"/>
                         <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="14"/>
+                        <ColumnDefinition Width="13"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
 
                     <!-- KPI 1: Green Online Safe -->
                     <Grid Grid.Column="0" Cursor="Hand" MouseLeftButtonUp="KpiSafe_Click">
-                        <Border Background="{StaticResource GlassLiftShadow}" CornerRadius="14" Margin="2,4,2,-3" IsHitTestVisible="False"/>
-                        <Border Background="{StaticResource GlassCardBrush}" BorderBrush="#C2E5D7"
-                                BorderThickness="1.1" CornerRadius="13" Padding="16,13">
-                            <StackPanel>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Border Width="20" Height="20" CornerRadius="6" Background="#E0F7EC" Margin="0,0,7,0">
-                                        <Path Data="M3,7 L5.8,9.8 L11,4.2" Stroke="#0A7A4E" StrokeThickness="1.8"
-                                              Width="11" Height="11" Stretch="Uniform" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                                    </Border>
-                                    <TextBlock x:Name="TxtKpiSafeLabel" Text="绿区 · 在线安全可清（运行中可用）" FontSize="12" FontWeight="SemiBold" Foreground="#0A7A4E"/>
+                        <Border Background="{DynamicResource GlassLiftShadow}" CornerRadius="14" Margin="2,4,2,-3" IsHitTestVisible="False"/>
+                        <Border Background="{DynamicResource GlassCardBrush}" BorderBrush="{DynamicResource KpiSafeBorder}"
+                                BorderThickness="1.1" CornerRadius="13" Padding="15,12">
+                            <Grid>
+                                <Border Height="1" VerticalAlignment="Top" Margin="8,-12,8,0" Background="{DynamicResource BorderHighlight}" IsHitTestVisible="False"/>
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Border Width="20" Height="20" CornerRadius="6" Background="{DynamicResource KpiSafeIconBg}" Margin="0,0,7,0">
+                                            <Path Data="M3,7 L5.8,9.8 L11,4.2" Stroke="{DynamicResource KpiSafeLabelInk}" StrokeThickness="1.8"
+                                                  Width="11" Height="11" Stretch="Uniform" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                        </Border>
+                                        <TextBlock x:Name="TxtKpiSafeLabel" Text="绿区 · 在线安全可清（运行中可用）" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource KpiSafeLabelInk}"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="TxtKpiSafe" Text="--" FontSize="24" FontWeight="Bold"
+                                               Foreground="{DynamicResource InkPrimary}" Margin="0,7,0,0"/>
+                                    <TextBlock x:Name="TxtKpiSafeSub" Text="等待扫描" FontSize="12" Foreground="{DynamicResource InkMuted}" Margin="0,3,0,0"/>
                                 </StackPanel>
-                                <TextBlock x:Name="TxtKpiSafe" Text="--" FontSize="24" FontWeight="Bold"
-                                           Foreground="{StaticResource InkPrimary}" Margin="0,7,0,0"/>
-                                <TextBlock x:Name="TxtKpiSafeSub" Text="等待扫描" FontSize="12" Foreground="{StaticResource InkMuted}" Margin="0,3,0,0"/>
-                            </StackPanel>
+                            </Grid>
                         </Border>
                     </Grid>
 
                     <!-- KPI 2: Yellow Recycle Bin -->
                     <Grid Grid.Column="2" Cursor="Hand" MouseLeftButtonUp="KpiRecycle_Click">
-                        <Border Background="{StaticResource GlassLiftShadow}" CornerRadius="14" Margin="2,4,2,-3" IsHitTestVisible="False"/>
-                        <Border Background="{StaticResource GlassCardBrush}" BorderBrush="#F0DBAE"
-                                BorderThickness="1.1" CornerRadius="13" Padding="16,13">
-                            <StackPanel>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Border Width="20" Height="20" CornerRadius="6" Background="#FFF4DA" Margin="0,0,7,0">
-                                        <Path Data="M3,4 H11 M5,4 V2.5 H9 V4 M4.2,4 L4.8,11.5 H9.2 L9.8,4" Stroke="#A65E04" StrokeThickness="1.5"
-                                              Width="11" Height="11" Stretch="Uniform" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                                    </Border>
-                                    <TextBlock x:Name="TxtKpiRecycleLabel" Text="黄区 · 移入回收站瘦身（可撤销）" FontSize="12" FontWeight="SemiBold" Foreground="#A65E04"/>
+                        <Border Background="{DynamicResource GlassLiftShadow}" CornerRadius="14" Margin="2,4,2,-3" IsHitTestVisible="False"/>
+                        <Border Background="{DynamicResource GlassCardBrush}" BorderBrush="{DynamicResource KpiRecycleBorder}"
+                                BorderThickness="1.1" CornerRadius="13" Padding="15,12">
+                            <Grid>
+                                <Border Height="1" VerticalAlignment="Top" Margin="8,-12,8,0" Background="{DynamicResource BorderHighlight}" IsHitTestVisible="False"/>
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Border Width="20" Height="20" CornerRadius="6" Background="{DynamicResource KpiRecycleIconBg}" Margin="0,0,7,0">
+                                            <Path Data="M3,4 H11 M5,4 V2.5 H9 V4 M4.2,4 L4.8,11.5 H9.2 L9.8,4" Stroke="{DynamicResource KpiRecycleLabelInk}" StrokeThickness="1.5"
+                                                  Width="11" Height="11" Stretch="Uniform" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                        </Border>
+                                        <TextBlock x:Name="TxtKpiRecycleLabel" Text="黄区 · 移入回收站瘦身（可撤销）" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource KpiRecycleLabelInk}"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="TxtKpiRecycle" Text="--" FontSize="24" FontWeight="Bold"
+                                               Foreground="{DynamicResource InkPrimary}" Margin="0,7,0,0"/>
+                                    <TextBlock x:Name="TxtKpiRecycleSub" Text="等待扫描" FontSize="12" Foreground="{DynamicResource InkMuted}" Margin="0,3,0,0"/>
                                 </StackPanel>
-                                <TextBlock x:Name="TxtKpiRecycle" Text="--" FontSize="24" FontWeight="Bold"
-                                           Foreground="{StaticResource InkPrimary}" Margin="0,7,0,0"/>
-                                <TextBlock x:Name="TxtKpiRecycleSub" Text="等待扫描" FontSize="12" Foreground="{StaticResource InkMuted}" Margin="0,3,0,0"/>
-                            </StackPanel>
+                            </Grid>
                         </Border>
                     </Grid>
 
-                    <!-- KPI 3: Blue/Indigo Offline Cache -->
+                    <!-- KPI 3: Blue/Indigo Offline Cache / Radar -->
                     <Grid Grid.Column="4" Cursor="Hand" MouseLeftButtonUp="KpiOffline_Click">
-                        <Border Background="{StaticResource GlassLiftShadow}" CornerRadius="14" Margin="2,4,2,-3" IsHitTestVisible="False"/>
-                        <Border Background="{StaticResource GlassCardBrush}" BorderBrush="#C4D1F9"
-                                BorderThickness="1.1" CornerRadius="13" Padding="16,13">
-                            <StackPanel>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Border Width="20" Height="20" CornerRadius="6" Background="#E9ECFF" Margin="0,0,7,0">
-                                        <Path Data="M4,6 V4.5 A3,3 0 0 1 10,4.5 V6 M3,6 H11 V12 H3 Z" Stroke="#4338CA" StrokeThickness="1.5"
-                                              Width="11" Height="11" Stretch="Uniform" StrokeLineJoin="Round"/>
-                                    </Border>
-                                    <TextBlock x:Name="TxtKpiOfflineLabel" Text="蓝区 · 离线浏览器缓存（退出后可清）" FontSize="12" FontWeight="SemiBold" Foreground="#4338CA"/>
+                        <Border Background="{DynamicResource GlassLiftShadow}" CornerRadius="14" Margin="2,4,2,-3" IsHitTestVisible="False"/>
+                        <Border Background="{DynamicResource GlassCardBrush}" BorderBrush="{DynamicResource KpiOfflineBorder}"
+                                BorderThickness="1.1" CornerRadius="13" Padding="15,12">
+                            <Grid>
+                                <Border Height="1" VerticalAlignment="Top" Margin="8,-12,8,0" Background="{DynamicResource BorderHighlight}" IsHitTestVisible="False"/>
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Border Width="20" Height="20" CornerRadius="6" Background="{DynamicResource KpiOfflineIconBg}" Margin="0,0,7,0">
+                                            <Path Data="M4,6 V4.5 A3,3 0 0 1 10,4.5 V6 M3,6 H11 V12 H3 Z" Stroke="{DynamicResource KpiOfflineLabelInk}" StrokeThickness="1.5"
+                                                  Width="11" Height="11" Stretch="Uniform" StrokeLineJoin="Round"/>
+                                        </Border>
+                                        <TextBlock x:Name="TxtKpiOfflineLabel" Text="蓝区 · 离线浏览器缓存（退出后可清）" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource KpiOfflineLabelInk}"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="TxtKpiOffline" Text="--" FontSize="24" FontWeight="Bold"
+                                               Foreground="{DynamicResource InkPrimary}" Margin="0,7,0,0"/>
+                                    <TextBlock x:Name="TxtKpiOfflineSub" Text="等待扫描" FontSize="12" Foreground="{DynamicResource InkMuted}" Margin="0,3,0,0"/>
                                 </StackPanel>
-                                <TextBlock x:Name="TxtKpiOffline" Text="--" FontSize="24" FontWeight="Bold"
-                                           Foreground="{StaticResource InkPrimary}" Margin="0,7,0,0"/>
-                                <TextBlock x:Name="TxtKpiOfflineSub" Text="等待扫描" FontSize="12" Foreground="{StaticResource InkMuted}" Margin="0,3,0,0"/>
-                            </StackPanel>
+                            </Grid>
                         </Border>
                     </Grid>
                 </Grid>
 
-                <!-- VISUAL SPACE BREAKDOWN STRIP (Roomy / Mole Inspired) -->
-                <Border DockPanel.Dock="Top" Background="#D8FFFFFF" BorderBrush="#CBE0F8" BorderThickness="1"
+                <!-- VISUAL SPACE BREAKDOWN STRIP -->
+                <Border DockPanel.Dock="Top" Background="{DynamicResource GlassStripBg}" BorderBrush="{DynamicResource BorderGlass}" BorderThickness="1"
                         CornerRadius="9" Padding="12,6.5" Margin="0,0,0,10">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -400,9 +405,9 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="TxtBreakdownLabel" Text="空间分布" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource InkSecondary}"
+                        <TextBlock x:Name="TxtBreakdownLabel" Text="空间分布" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource InkSecondary}"
                                    VerticalAlignment="Center" Margin="0,0,10,0"/>
-                        <Border Grid.Column="1" Height="8" CornerRadius="4" Background="#DCEBFA" ClipToBounds="True" VerticalAlignment="Center">
+                        <Border Grid.Column="1" Height="8" CornerRadius="4" Background="{DynamicResource GlassTrackBg}" ClipToBounds="True" VerticalAlignment="Center">
                             <Grid x:Name="GridBreakdownBar">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition x:Name="ColBarSafe" Width="1*"/>
@@ -415,34 +420,34 @@
                             </Grid>
                         </Border>
                         <TextBlock x:Name="TxtBreakdownSummary" Grid.Column="2" Text="统计中..." FontSize="11.5" FontWeight="Medium"
-                                   Foreground="{StaticResource InkSecondary}" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                                   Foreground="{DynamicResource InkSecondary}" VerticalAlignment="Center" Margin="12,0,0,0"/>
                     </Grid>
                 </Border>
 
                 <!-- GPT-ONLY SCHEDULED TASK GLASS STRIP -->
                 <Border x:Name="BarGptSchedule" DockPanel.Dock="Top" Visibility="Collapsed"
-                        Background="#EBEEFAFF" BorderBrush="#AED3FA" BorderThickness="1"
-                        CornerRadius="10" Padding="14,9" Margin="0,0,0,11">
+                        Background="{DynamicResource GlassScheduleBg}" BorderBrush="{DynamicResource GlassScheduleBorder}" BorderThickness="1"
+                        CornerRadius="10" Padding="14,9" Margin="0,0,0,10">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Path Data="M7,2 A5,5 0 1 1 2,7 M7,4 V7 L9.2,8.5" Stroke="#0284C7" StrokeThickness="1.6"
+                            <Path Data="M7,2 A5,5 0 1 1 2,7 M7,4 V7 L9.2,8.5" Stroke="{DynamicResource AccentCyan}" StrokeThickness="1.6"
                                   Width="14" Height="14" Stretch="Uniform" Margin="0,0,8,0" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                            <TextBlock x:Name="TxtSchedulePrefix" Text="每周自动维护 (CodexSafeTempCleanup)：" FontSize="12.5" FontWeight="SemiBold" Foreground="#0369A1"/>
-                            <TextBlock x:Name="TxtScheduleStatus" Text="读取状态中..." FontSize="12.5" Foreground="{StaticResource InkPrimary}"/>
+                            <TextBlock x:Name="TxtSchedulePrefix" Text="每周自动维护 (CodexSafeTempCleanup)：" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentCyan}"/>
+                            <TextBlock x:Name="TxtScheduleStatus" Text="读取状态中..." FontSize="12.5" Foreground="{DynamicResource InkPrimary}"/>
                         </StackPanel>
                         <Button Grid.Column="1" x:Name="BtnToggleSchedule" Content="停用定时任务"
                                 Style="{StaticResource GlassBtn}" Padding="12,4.5" Click="BtnToggleSchedule_Click"/>
                     </Grid>
                 </Border>
 
-                <!-- UNIFIED FILTER + SEARCH + ACTION GLASS BAR (Zero-Shader Layered Glass!) -->
-                <Grid DockPanel.Dock="Top" Margin="0,0,0,11">
-                    <Border Background="{StaticResource GlassLiftShadow}" CornerRadius="13" Margin="2,4,2,-3" IsHitTestVisible="False"/>
-                    <Border Background="{StaticResource GlassCard}" BorderBrush="#C4DCF8"
+                <!-- UNIFIED FILTER + SEARCH + ACTION GLASS BAR -->
+                <Grid DockPanel.Dock="Top" Margin="0,0,0,10">
+                    <Border Background="{DynamicResource GlassLiftShadow}" CornerRadius="13" Margin="2,4,2,-3" IsHitTestVisible="False"/>
+                    <Border Background="{DynamicResource GlassCard}" BorderBrush="{DynamicResource BorderGlass}"
                             BorderThickness="1" CornerRadius="12" Padding="12,10">
                         <StackPanel>
                             <!-- Row 1: Filter Pills + Search + Sort + Policy -->
@@ -462,7 +467,7 @@
                                                  Style="{StaticResource FilterPill}" Checked="Filter_Changed"/>
                                     <RadioButton x:Name="RbFilterOffline" Content="离线缓存" GroupName="Filter"
                                                  Style="{StaticResource FilterPill}" Checked="Filter_Changed"/>
-                                    <RadioButton x:Name="RbFilterProtected" Content="已保护/白名单" GroupName="Filter"
+                                    <RadioButton x:Name="RbFilterProtected" Content="已保护/诊断" GroupName="Filter"
                                                  Style="{StaticResource FilterPill}" Checked="Filter_Changed"/>
                                 </StackPanel>
 
@@ -470,11 +475,11 @@
                                     <TextBox x:Name="TxtSearch" Style="{StaticResource GlassSearchBox}" Height="31"
                                              TextChanged="TxtSearch_TextChanged"/>
                                     <Path Data="M6,2 A4,4 0 1 1 2,6 A4,4 0 0 1 6,2 Z M9.2,9.2 L12,12"
-                                          Stroke="#6E89AA" StrokeThickness="1.5" Width="13" Height="13" Stretch="Uniform"
+                                          Stroke="{DynamicResource InkMuted}" StrokeThickness="1.5" Width="13" Height="13" Stretch="Uniform"
                                           HorizontalAlignment="Left" VerticalAlignment="Center" Margin="10,0,0,0"
                                           IsHitTestVisible="False" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                                     <TextBlock x:Name="TxtSearchPlaceholder" Text="搜索名称、路径或说明..."
-                                               FontSize="12.5" Foreground="#7E97B5" IsHitTestVisible="False"
+                                               FontSize="12.5" Foreground="{DynamicResource InkMuted}" IsHitTestVisible="False"
                                                VerticalAlignment="Center" Margin="30,0,0,0"/>
                                 </Grid>
 
@@ -503,9 +508,11 @@
                                     <Button x:Name="BtnSelectSafe" Content="勾选在线安全项" Style="{StaticResource GlassBtn}" Margin="0,0,6,0" Click="BtnSelectSafe_Click"/>
                                     <Button x:Name="BtnSelectRecommended" Content="勾选高置信推荐" Style="{StaticResource GlassBtn}"
                                             Margin="0,0,6,0" Click="BtnSelectRecommended_Click"/>
+                                    <Button x:Name="BtnSelectUnlockedOffline" Content="勾选已解锁离线" Style="{StaticResource GlassBtn}"
+                                            Margin="0,0,6,0" Visibility="Collapsed" Click="BtnSelectUnlockedOffline_Click"/>
                                     <Button x:Name="BtnClearSelection" Content="取消全选" Style="{StaticResource GlassBtn}" Margin="0,0,6,0" Click="BtnClearSelection_Click"/>
                                     <Button x:Name="BtnSpaceMapToolbar" Content="空间雷达" Style="{StaticResource GlassBtn}" Margin="0,0,6,0" Click="BtnSpaceMap_Click"
-                                            ToolTip="只读透视选中目录（或当前专区根目录）的 Top 50 大文件与子目录占比"/>
+                                            ToolTip="只读透视选中目录（或当前专区根目录）的交互式 Treemap 空间地图与 Top 50 排行（也可直接拖拽任意目录到窗口）"/>
                                     <Button x:Name="BtnLocateToolbar" Content="定位文件夹" Style="{StaticResource GlassBtn}" Margin="0,0,6,0" Click="BtnLocateSelected_Click"/>
                                     <Button x:Name="BtnWhitelistToolbar" Content="加入白名单" Style="{StaticResource GlassBtn}" Click="BtnWhitelistSelected_Click"/>
                                 </StackPanel>
@@ -518,10 +525,10 @@
                 </Grid>
 
                 <!-- BOTTOM FROSTED STATUS BAR -->
-                <Grid DockPanel.Dock="Bottom" Margin="0,9,0,0">
-                    <Border Background="{StaticResource GlassLiftShadow}" CornerRadius="11" Margin="2,3,2,-2" IsHitTestVisible="False"/>
-                    <Border Background="{StaticResource GlassCard}" BorderBrush="#C4DCF8"
-                            BorderThickness="1" CornerRadius="10" Padding="14,8.5">
+                <Grid DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                    <Border Background="{DynamicResource GlassLiftShadow}" CornerRadius="11" Margin="2,3,2,-2" IsHitTestVisible="False"/>
+                    <Border Background="{DynamicResource GlassCard}" BorderBrush="{DynamicResource BorderGlass}"
+                            BorderThickness="1" CornerRadius="10" Padding="14,8">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
@@ -530,20 +537,20 @@
                             </Grid.ColumnDefinitions>
                             <ProgressBar x:Name="BarBusy" Grid.Column="0" Width="96" Height="6" IsIndeterminate="False"
                                          Visibility="Collapsed" Margin="0,0,10,0" VerticalAlignment="Center"
-                                         Background="#D6E8FB" Foreground="#2563EB" BorderThickness="0"/>
-                            <TextBlock x:Name="TxtStatusLine" Grid.Column="1" Text="就绪。默认只读扫描，绝不自动删除任何文件或关闭运行中的桌面端。"
-                                       FontSize="12.5" Foreground="{StaticResource InkSecondary}" VerticalAlignment="Center"
+                                         Background="{DynamicResource GlassTrackBg}" Foreground="#2563EB" BorderThickness="0"/>
+                            <TextBlock x:Name="TxtStatusLine" Grid.Column="1" Text="就绪。默认只读扫描，支持拖拽任意本地文件夹进入空间雷达，按 Ctrl+K 打开命令面板。"
+                                       FontSize="12.5" Foreground="{DynamicResource InkSecondary}" VerticalAlignment="Center"
                                        TextTrimming="CharacterEllipsis"/>
                             <TextBlock x:Name="TxtLastAuditHint" Grid.Column="2" Text="" FontSize="12" FontWeight="Medium"
-                                       Foreground="#1D4ED8" VerticalAlignment="Center" Margin="12,0,0,0"
+                                       Foreground="{DynamicResource AccentBlue}" VerticalAlignment="Center" Margin="12,0,0,0"
                                        Cursor="Hand" MouseLeftButtonUp="BtnOpenLogs_Click"/>
                         </Grid>
                     </Border>
                 </Grid>
 
-                <!-- KLEANER-STYLE VERDICT & PATH INSPECTOR STRIP -->
-                <Border x:Name="BarInspector" DockPanel.Dock="Bottom" Margin="0,9,0,0"
-                        Background="#DEFFFFFF" BorderBrush="#C4DCF8" BorderThickness="1"
+                <!-- VERDICT & PATH INSPECTOR STRIP + OFFICIAL CLI COMMAND ACTION -->
+                <Border x:Name="BarInspector" DockPanel.Dock="Bottom" Margin="0,8,0,0"
+                        Background="{DynamicResource GlassStripBg}" BorderBrush="{DynamicResource BorderGlass}" BorderThickness="1"
                         CornerRadius="10" Padding="12,8">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -557,15 +564,17 @@
                                     <TextBlock x:Name="TxtInspectorTier" Text="项目透视" FontSize="11" FontWeight="SemiBold" Foreground="#1B5BB8"/>
                                 </Border>
                                 <TextBlock x:Name="TxtInspectorPath" Text="单击列表任意项目，在此查看完整路径、安全判定说明与影响评估（双击打开目录）"
-                                           FontSize="12" FontWeight="Medium" Foreground="{StaticResource InkPrimary}"
+                                           FontSize="12" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}"
                                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                             </StackPanel>
                             <TextBlock x:Name="TxtInspectorVerdict"
                                        Text="双层引擎红线校验：运行中仅清理超期未占用文件，大目录与安装包残留均移入 Windows 回收站可随时撤销。"
-                                       FontSize="11.5" Foreground="{StaticResource InkSecondary}" Margin="0,3,0,0"
+                                       FontSize="11.5" Foreground="{DynamicResource InkSecondary}" Margin="0,3,0,0"
                                        TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="BtnInspectorCopyCmd" Content="复制维护命令" Style="{StaticResource GlassBtn}"
+                                    Padding="9,4" Margin="0,0,6,0" Visibility="Collapsed" Click="BtnCopyOfficialCmd_Click"/>
                             <Button x:Name="BtnInspectorSpaceMap" Content="透视" Style="{StaticResource GlassBtn}"
                                     Padding="9,4" Margin="0,0,6,0" Click="BtnSpaceMap_Click"/>
                             <Button x:Name="BtnInspectorCopy" Content="复制路径" Style="{StaticResource GlassBtn}"
@@ -574,10 +583,10 @@
                     </Grid>
                 </Border>
 
-                <!-- MAIN FROSTED GLASS DATAGRID CARD (Row Recycling Virtualization + Zero Shader Overhead -> 60 FPS!) -->
+                <!-- MAIN FROSTED GLASS DATAGRID CARD -->
                 <Grid>
-                    <Border Background="{StaticResource GlassLiftShadow}" CornerRadius="14" Margin="2,4,2,-3" IsHitTestVisible="False"/>
-                    <Border Background="{StaticResource GlassCardStrong}" BorderBrush="#C4DCF8"
+                    <Border Background="{DynamicResource GlassLiftShadow}" CornerRadius="14" Margin="2,4,2,-3" IsHitTestVisible="False"/>
+                    <Border Background="{DynamicResource GlassCardStrong}" BorderBrush="{DynamicResource BorderGlass}"
                             BorderThickness="1.1" CornerRadius="13" ClipToBounds="True"
                             RenderOptions.ClearTypeHint="Enabled">
                         <DataGrid x:Name="GridCandidates"
@@ -602,7 +611,8 @@
                                   MouseDoubleClick="GridCandidates_MouseDoubleClick">
                             <DataGrid.ContextMenu>
                                 <ContextMenu FontFamily="{StaticResource AppFont}" FontSize="12.5">
-                                    <MenuItem x:Name="MenuCtxRadar" Header="透视大文件 (空间雷达 · 只读)" Click="BtnSpaceMap_Click"/>
+                                    <MenuItem x:Name="MenuCtxRadar" Header="透视大文件 (空间雷达 · Treemap)" Click="BtnSpaceMap_Click"/>
+                                    <MenuItem x:Name="MenuCtxCopyCmd" Header="复制官方安全维护命令" Click="BtnCopyOfficialCmd_Click" Visibility="Collapsed"/>
                                     <MenuItem x:Name="MenuCtxOpen" Header="在资源管理器中打开" Click="MenuOpenFolder_Click"/>
                                     <MenuItem x:Name="MenuCtxCopy" Header="复制完整路径" Click="MenuCopyPath_Click"/>
                                     <Separator/>
@@ -639,9 +649,9 @@
                                         <DataTemplate>
                                             <StackPanel VerticalAlignment="Center" ToolTip="{Binding Path}">
                                                 <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold"
-                                                           Foreground="{StaticResource InkPrimary}" TextTrimming="CharacterEllipsis"/>
+                                                           Foreground="{DynamicResource InkPrimary}" TextTrimming="CharacterEllipsis"/>
                                                 <TextBlock Text="{Binding Path}" FontSize="12"
-                                                           Foreground="{StaticResource InkMuted}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                                                           Foreground="{DynamicResource InkMuted}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
                                             </StackPanel>
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
@@ -654,7 +664,7 @@
                                             <Setter Property="FontSize" Value="13.5"/>
                                             <Setter Property="HorizontalAlignment" Value="Right"/>
                                             <Setter Property="FontWeight" Value="Bold"/>
-                                            <Setter Property="Foreground" Value="#0A1C36"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource InkPrimary}"/>
                                             <Setter Property="Margin" Value="0,0,8,0"/>
                                             <Setter Property="TextOptions.TextFormattingMode" Value="Display"/>
                                             <Setter Property="RenderOptions.ClearTypeHint" Value="Enabled"/>
@@ -668,7 +678,7 @@
                                             <Setter Property="FontFamily" Value="{StaticResource AppFont}"/>
                                             <Setter Property="FontSize" Value="12.5"/>
                                             <Setter Property="HorizontalAlignment" Value="Right"/>
-                                            <Setter Property="Foreground" Value="#3A5373"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource InkSecondary}"/>
                                             <Setter Property="Margin" Value="0,0,8,0"/>
                                             <Setter Property="TextOptions.TextFormattingMode" Value="Display"/>
                                             <Setter Property="RenderOptions.ClearTypeHint" Value="Enabled"/>
@@ -681,7 +691,7 @@
                                         <Style TargetType="TextBlock">
                                             <Setter Property="FontFamily" Value="{StaticResource AppFont}"/>
                                             <Setter Property="FontSize" Value="12"/>
-                                            <Setter Property="Foreground" Value="#3A5373"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource InkSecondary}"/>
                                             <Setter Property="TextOptions.TextFormattingMode" Value="Display"/>
                                             <Setter Property="RenderOptions.ClearTypeHint" Value="Enabled"/>
                                         </Style>
@@ -693,9 +703,9 @@
                                         <DataTemplate>
                                             <StackPanel VerticalAlignment="Center" ToolTip="{Binding Reason}">
                                                 <TextBlock Text="{Binding Reason}" FontSize="12"
-                                                           Foreground="{StaticResource InkSecondary}" TextTrimming="CharacterEllipsis"/>
+                                                           Foreground="{DynamicResource InkSecondary}" TextTrimming="CharacterEllipsis"/>
                                                 <TextBlock Text="{Binding StatusText}" FontSize="12" FontWeight="SemiBold"
-                                                           Foreground="#0A7A4E" TextTrimming="CharacterEllipsis"/>
+                                                           Foreground="{DynamicResource AccentGreen}" TextTrimming="CharacterEllipsis"/>
                                             </StackPanel>
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
@@ -706,5 +716,22 @@
                 </Grid>
             </DockPanel>
         </Grid>
+
+        <!-- LAYER 2: Drag-and-Drop Read-Only Space Radar Glass Overlay -->
+        <Border x:Name="DropOverlay" Visibility="Collapsed" Background="{DynamicResource DropOverlayBg}"
+                IsHitTestVisible="False" Panel.ZIndex="99">
+            <Border HorizontalAlignment="Center" VerticalAlignment="Center" Padding="34,26"
+                    Background="{DynamicResource DropCardBg}" BorderBrush="{DynamicResource AccentBlue}"
+                    BorderThickness="2" CornerRadius="16">
+                <StackPanel HorizontalAlignment="Center">
+                    <TextBlock x:Name="TxtDropTitle" Text="松开以在「空间雷达 · Treemap」中只读透视"
+                               FontSize="18" FontWeight="Bold" Foreground="{DynamicResource InkPrimary}"
+                               HorizontalAlignment="Center"/>
+                    <TextBlock x:Name="TxtDropSub" Text="100% 只读扫描，绝不修改任何文件；自动跳过 NTFS 目录联接与网络路径"
+                               FontSize="12.5" Foreground="{DynamicResource InkSecondary}" Margin="0,8,0,0"
+                               HorizontalAlignment="Center"/>
+                </StackPanel>
+            </Border>
+        </Border>
     </Grid>
 </Window>

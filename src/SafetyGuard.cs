@@ -682,11 +682,14 @@ public static class SafetyGuard
                         Path.Combine(LocalApp, @"uv\cache"),
                         Path.Combine(LocalApp, @"pip\Cache"),
                         Path.Combine(LocalApp, "npm-cache"),
-                        Path.Combine(Roaming, "npm-cache")))
+                        Path.Combine(Roaming, "npm-cache"),
+                        Path.Combine(LocalApp, @"NuGet\v3-cache"),
+                        Path.Combine(LocalApp, @"NuGet\Cache"),
+                        Path.Combine(LocalApp, "go-build")))
                 {
                     return true;
                 }
-                reason = "AI 工具链专区仅授权清理 uv / pip / npm 四个官方下载缓存目录，其余路径一律拦截";
+                reason = "AI 工具链专区仅授权清理 uv / pip / npm / NuGet HTTP / go-build 官方临时下载与编译缓存，其余路径（含 pnpm / Bun / Cargo / Gradle / NuGet packages / 模型库）一律拦截";
                 return false;
 
             case ZoneId.Antigravity:
@@ -815,6 +818,83 @@ public static class SafetyGuard
         if (!underAllowedRoot) return false;
         string leaf = Path.GetFileName(key);
         return AllowedBatchScratchNames.Contains(leaf);
+    }
+
+    /// <summary>
+    /// Validates a user-dropped path strictly via pure string classification BEFORE touching the filesystem
+    /// (zero SMB/UNC probes), then verifies local directory existence and ancestor reparse-point safety.
+    /// </summary>
+    public static bool TryValidateLocalDroppedFolder(string rawPath, out string normalizedPath, out string error)
+    {
+        bool en = Loc.IsEnglish;
+        normalizedPath = "";
+        error = "";
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            error = en ? "Dropped path is empty." : "拖入路径为空。";
+            return false;
+        }
+        string trimmed = rawPath.Trim();
+        // Pure string pre-flight BEFORE any File/Directory API call -> zero UNC/device network probe!
+        if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) ||
+            trimmed.StartsWith("//", StringComparison.Ordinal) ||
+            trimmed.Length < 3 ||
+            !char.IsAsciiLetter(trimmed[0]) ||
+            trimmed[1] != ':' ||
+            (trimmed[2] != '\\' && trimmed[2] != '/'))
+        {
+            error = en
+                ? "Only local drive paths (e.g. C:\\... or D:\\...) are allowed; UNC network shares and device paths are blocked."
+                : "仅支持本地磁盘目录（如 C:\\... / D:\\...），已拦截 UNC 网络路径或设备路径。";
+            return false;
+        }
+        if (trimmed.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || trimmed.Contains('*') || trimmed.Contains('?'))
+        {
+            error = en ? "Path contains invalid characters." : "路径包含非法字符。";
+            return false;
+        }
+
+        string full;
+        try { full = Path.GetFullPath(trimmed).TrimEnd('\\', '/'); }
+        catch
+        {
+            error = en ? "Unable to resolve dropped path." : "无法解析拖入路径。";
+            return false;
+        }
+        // Reject mapped network drives before touching deeper paths
+        try
+        {
+            var di = new DriveInfo(full[..3]);
+            if (di.DriveType != DriveType.Fixed && di.DriveType != DriveType.Removable)
+            {
+                error = en
+                    ? "Network or unsupported drive types are blocked for Space Radar drag-and-drop."
+                    : "已拦截网络映射盘或不支持的驱动器类型，仅允许本地磁盘只读透视。";
+                return false;
+            }
+        }
+        catch
+        {
+            error = en ? "Drive is unavailable." : "目标驱动器不可用。";
+            return false;
+        }
+
+        if (File.Exists(full))
+            full = Path.GetDirectoryName(full)?.TrimEnd('\\', '/') ?? "";
+        if (string.IsNullOrEmpty(full) || !Directory.Exists(full))
+        {
+            error = en ? "Dropped folder does not exist." : "拖入的目标目录不存在。";
+            return false;
+        }
+        if (full.Length > 3 && HasReparsePointInChain(full))
+        {
+            error = en
+                ? "Dropped folder or its ancestor contains an NTFS junction/reparse point; blocked for safety."
+                : "拖入目录或其祖先链包含 NTFS 目录联接，已安全拦截。";
+            return false;
+        }
+        normalizedPath = full.Length == 2 ? full + "\\" : full;
+        return true;
     }
 
     public static bool IsFileLocked(string filePath)
@@ -2326,6 +2406,70 @@ public static class SafetyGuard
                     var fastStats = MeasureDirectory(tempDir);
                     Assert("v321_fast_measure_exact_and_skips_junction",
                         fastStats.JunctionCount >= 1 && fastStats.FileCount >= 2 && fastStats.TotalBytes > 0);
+
+                    // === v3.3.0 Regression Tests ===
+                    // 1. NuGet HTTP v3-cache & go-build authorized in AiToolchains; Bun / PyTorch / Cargo / Gradle / NuGet packages strictly blocked
+                    Assert("v330_toolchains_allows_nuget_v3_and_gobuild_only",
+                        IsAuthorizedExecutionTarget(new CleanCandidate { Zone = ZoneId.AiToolchains, ActionType = CleanActionType.SweepExpiredFiles, Path = Path.Combine(LocalApp, @"NuGet\v3-cache") }, out _) &&
+                        IsAuthorizedExecutionTarget(new CleanCandidate { Zone = ZoneId.AiToolchains, ActionType = CleanActionType.SweepExpiredFiles, Path = Path.Combine(LocalApp, "go-build") }, out _));
+
+                    Assert("v330_toolchains_blocks_bun_pytorch_cargo_gradle_nuget_pkgs",
+                        !IsAuthorizedExecutionTarget(new CleanCandidate { Zone = ZoneId.AiToolchains, ActionType = CleanActionType.SweepExpiredFiles, Path = Path.Combine(UserHome, @".bun\install\cache") }, out _) &&
+                        !IsAuthorizedExecutionTarget(new CleanCandidate { Zone = ZoneId.AiToolchains, ActionType = CleanActionType.SweepExpiredFiles, Path = Path.Combine(UserHome, @".cache\torch") }, out _) &&
+                        !IsAuthorizedExecutionTarget(new CleanCandidate { Zone = ZoneId.AiToolchains, ActionType = CleanActionType.SweepExpiredFiles, Path = Path.Combine(UserHome, @".cargo\registry") }, out _) &&
+                        !IsAuthorizedExecutionTarget(new CleanCandidate { Zone = ZoneId.AiToolchains, ActionType = CleanActionType.SweepExpiredFiles, Path = Path.Combine(UserHome, @".gradle\caches") }, out _) &&
+                        !IsAuthorizedExecutionTarget(new CleanCandidate { Zone = ZoneId.AiToolchains, ActionType = CleanActionType.SweepExpiredFiles, Path = Path.Combine(UserHome, @".nuget\packages") }, out _));
+
+                    // 2. Claude Desktop vm_bundles strictly read-only (never deletable by executor)
+                    Assert("v330_claude_desktop_vm_bundles_strictly_readonly",
+                        !IsAuthorizedExecutionTarget(new CleanCandidate { Zone = ZoneId.ClaudeCode, ActionType = CleanActionType.RecycleDirectoryOrFile, Path = Path.Combine(Roaming, @"Claude\vm_bundles") }, out _) &&
+                        !IsAuthorizedExecutionTarget(new CleanCandidate { Zone = ZoneId.ClaudeCode, ActionType = CleanActionType.OfflineSweepFilesKeepSkeleton, Path = Path.Combine(Roaming, @"Claude\Cache") }, out _));
+
+                    // 3. Squarified Treemap pure math: area preservation, positive bounds, non-positive filtering, zero container safety
+                    var tmRects = TreemapControl.ComputeSquarifiedRects(new[] { 600.0, 250.0, 100.0, 50.0, 0.0, -10.0 }, new System.Windows.Rect(0, 0, 800, 400));
+                    double tmSumArea = tmRects.Where(r => !r.IsEmpty).Sum(r => r.Width * r.Height);
+                    var tmEmpty = TreemapControl.ComputeSquarifiedRects(new[] { 100.0 }, new System.Windows.Rect(0, 0, 0, 0));
+                    Assert("v330_treemap_squarified_area_and_edge_cases",
+                        tmRects.Length == 6 &&
+                        Math.Abs(tmSumArea - (800.0 * 400.0)) < 1.0 &&
+                        tmRects[4].IsEmpty && tmRects[5].IsEmpty &&
+                        tmEmpty.Length == 1 && tmEmpty[0].IsEmpty);
+
+                    // 4. Dropped folder validator rejects UNC, device paths, wildcards before touching filesystem; accepts valid local folder
+                    Assert("v330_drop_folder_blocks_unc_and_device_paths_before_io",
+                        !TryValidateLocalDroppedFolder(@"\\127.0.0.1\c$\Windows", out _, out _) &&
+                        !TryValidateLocalDroppedFolder(@"\\?\C:\Windows", out _, out _) &&
+                        !TryValidateLocalDroppedFolder(@"C:\foo*\bar", out _, out _) &&
+                        TryValidateLocalDroppedFolder(tempDir, out var validDropNorm, out _) &&
+                        validDropNorm.Equals(tempDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
+
+                    // 5. Transactional settings import rejects hostile root / bad threshold without mutating active settings; accepts clean backup
+                    string badImportPath = Path.Combine(sandbox, "hostile-settings.json");
+                    File.WriteAllText(badImportPath, "{\"TempMinAgeDays\":3,\"WorkspaceMinSizeMB\":200,\"WorkspaceMinAgeDays\":7,\"LowSpaceAlertThresholdGB\":30,\"CustomCodexCacheRoot\":\"C:\\\\Windows\"}", new UTF8Encoding(false));
+                    string badRangePath = Path.Combine(sandbox, "badrange-settings.json");
+                    File.WriteAllText(badRangePath, "{\"TempMinAgeDays\":0,\"WorkspaceMinSizeMB\":200,\"WorkspaceMinAgeDays\":7,\"LowSpaceAlertThresholdGB\":30}", new UTF8Encoding(false));
+                    string goodExportPath = Path.Combine(sandbox, "valid-settings.json");
+                    SettingsStore.ExportToFile(goodExportPath);
+                    Assert("v330_settings_import_rejects_hostile_root_and_accepts_valid",
+                        !SettingsStore.TryImportFromFile(badImportPath, out _, commit: false) &&
+                        !SettingsStore.TryImportFromFile(badRangePath, out _, commit: false) &&
+                        SettingsStore.TryImportFromFile(goodExportPath, out _, commit: false));
+
+                    // 6. UpdateCheckService semver comparison & pinned GitHub release URL construction
+                    bool cmpUp = UpdateCheckService.TryCompareVersions("v3.3.0", "v3.4.0", out bool hasUp1, out string norm1);
+                    bool cmpSame = UpdateCheckService.TryCompareVersions("v3.3.0", "v3.3.0", out bool hasUp2, out _);
+                    bool cmpBad = UpdateCheckService.TryCompareVersions("v3.3.0", "javascript:alert(1)", out _, out _);
+                    string pinnedUrl = UpdateCheckService.BuildPinnedReleaseTagUrl("v3.4.0");
+                    Assert("v330_update_semver_compare_and_pinned_url",
+                        cmpUp && hasUp1 && norm1 == "v3.4.0" &&
+                        cmpSame && !hasUp2 && !cmpBad &&
+                        pinnedUrl == "https://github.com/wwd177/ai-cleaner/releases/tag/v3.4.0");
+
+                    // 7. Theme normalization + bilingual 1:1 key parity after v3.3.0 keys added
+                    Assert("v330_theme_normalization_and_loc_parity",
+                        ThemeManager.NormalizeTheme("DARK") == "dark" &&
+                        ThemeManager.NormalizeTheme("unknown") == "light" &&
+                        Loc.VerifyParity());
                 }
                 finally
                 {

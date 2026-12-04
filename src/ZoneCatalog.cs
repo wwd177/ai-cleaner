@@ -14,6 +14,8 @@ public sealed class ZoneDefinition
     public required string SubtitleEn { get; init; }
     public required string AccentHex { get; init; }
     public required string IconBgHex { get; init; }
+    public string DarkAccentHex { get; init; } = "#60A5FA";
+    public string DarkIconBgHex { get; init; } = "#1A325A";
     public required string IconPathData { get; init; }
     public required bool IconFillMode { get; init; }
     public required string[] ProcessNames { get; init; }
@@ -47,6 +49,8 @@ public static class ZoneCatalog
             SubtitleEn = "Covers updater leftovers, runtime caches, crash/client logs, stale session artifacts, and offline browser caches; hard-protects conversations DB and auth state.",
             AccentHex = "#2563EB",
             IconBgHex = "#E4F0FF",
+            DarkAccentHex = "#60A5FA",
+            DarkIconBgHex = "#17315C",
             IconPathData = "M7,1.5 L8.6,5.4 L12.5,7 L8.6,8.6 L7,12.5 L5.4,8.6 L1.5,7 L5.4,5.4 Z",
             IconFillMode = true,
             ProcessNames = new[] { "Antigravity", "Antigravity IDE", "language_server" },
@@ -68,6 +72,8 @@ public static class ZoneCatalog
             SubtitleEn = "For ChatGPT Desktop & Codex workspaces: covers custom cache roots, workspace scratch dirs, stale folders (Recycle Bin), and offline caches; protects .codex SQLite & junctions.",
             AccentHex = "#0284C7",
             IconBgHex = "#E0F4FF",
+            DarkAccentHex = "#38BDF8",
+            DarkIconBgHex = "#103554",
             IconPathData = "M2.5,4 L6,7 L2.5,10 M7.5,10 H12",
             IconFillMode = false,
             ProcessNames = new[] { "ChatGPT", "codex", "codex-code-mode-host", "codex-computer-use-swift" },
@@ -92,6 +98,8 @@ public static class ZoneCatalog
             SubtitleEn = "Covers DSH updater leftovers, .dsh/cache, legacy profile backups, >14d attachments (Recycle Bin), and offline caches; hard-protects profiles, skills junctions, and credentials.",
             AccentHex = "#4F46E5",
             IconBgHex = "#ECEBFF",
+            DarkAccentHex = "#A5B4FC",
+            DarkIconBgHex = "#24265E",
             IconPathData = "M7,1.5 L12.5,4.5 L7,7.5 L1.5,4.5 Z M1.5,8.2 L7,11.2 L12.5,8.2",
             IconFillMode = false,
             ProcessNames = new[] { "DeepSeek Harness", "dsh", "dsh-desktop" },
@@ -104,22 +112,26 @@ public static class ZoneCatalog
         {
             Id = ZoneId.ClaudeCode,
             Slug = "claude-code",
-            DisplayName = "Claude Code 专区（只读诊断）",
-            DisplayNameEn = "Claude Code Zone (Read-Only)",
+            DisplayName = "Claude Code / Desktop（只读诊断）",
+            DisplayNameEn = "Claude Code / Desktop (Read-Only)",
             ShortName = "Claude Code",
             ShortNameEn = "Claude Code",
-            Subtitle = "严格只读安全诊断模式：盘点 ~/.claude 下 debug、file-history、shell-snapshots 与 projects 空间占用并支持「空间雷达」下钻；硬保护历史编辑回滚副本与凭据，绝不自动删除。",
-            SubtitleEn = "Strict read-only diagnostics: audits ~/.claude (debug, file-history, shell-snapshots, projects) with Space Radar drill-down. Protects edit rollback history and credentials (0 deletions).",
+            Subtitle = "严格只读安全诊断模式：盘点 ~/.claude 与 Claude Desktop（含 vm_bundles 沙盒虚机、Electron 缓存与历史版本）空间占用，支持「空间雷达 · Treemap」下钻；绝不自动删除。",
+            SubtitleEn = "Strict read-only diagnostics: audits ~/.claude & Claude Desktop (vm_bundles, caches, old versions) with Space Radar & Treemap drill-down (0 deletions).",
             AccentHex = "#D97706",
             IconBgHex = "#FEF3C7",
+            DarkAccentHex = "#FBBF24",
+            DarkIconBgHex = "#3E2C10",
             IconPathData = "M7,2 A5,5 0 1 1 2,7 M7,4.5 V7.2 M7,9.6 V9.8",
             IconFillMode = false,
             ProcessNames = new[] { "claude", "Claude" },
             IsReadOnlyZone = true,
             DetectInstalled = () =>
                 Directory.Exists(Path.Combine(UserHome, ".claude")) ||
-                File.Exists(Path.Combine(UserHome, ".claude.json")),
-            ResolveDefaultRadarPath = _ => Path.Combine(UserHome, ".claude")
+                File.Exists(Path.Combine(UserHome, ".claude.json")) ||
+                Directory.Exists(Path.Combine(Roaming, "Claude")),
+            ResolveDefaultRadarPath = _ =>
+                Directory.Exists(Path.Combine(UserHome, ".claude")) ? Path.Combine(UserHome, ".claude") : Path.Combine(Roaming, "Claude")
         },
         new()
         {
@@ -129,21 +141,31 @@ public static class ZoneCatalog
             DisplayNameEn = "AI Toolchains & Model Radar",
             ShortName = "AI 工具链 / 模型",
             ShortNameEn = "AI Toolchains",
-            Subtitle = "统一管理 AI Agent 公共依赖缓存（uv / pip / npm 超期下载缓存可安全清理，自动跳过联接）；pnpm 硬链接库、Playwright/Puppeteer 浏览器与 Hugging Face/Ollama 模型仅做只读雷达诊断，绝不误删。",
-            SubtitleEn = "Manages shared AI dev caches (safe expired uv/pip/npm sweeps skipping junctions); pnpm store, Playwright/Puppeteer, and Hugging Face/Ollama/LM Studio remain read-only radar.",
+            Subtitle = "统一管理 AI 开发公共依赖缓存（uv / pip / npm / NuGet HTTP / go-build 超期缓存可安全清理）；pnpm / Bun 硬链接库、Cargo / Gradle / NuGet 包库、Playwright 与 PyTorch / Hugging Face / Ollama 均为只读雷达并附官方维护命令。",
+            SubtitleEn = "Manages shared AI dev caches (safe expired uv/pip/npm/NuGet-HTTP/go-build sweeps); pnpm/Bun, Cargo/Gradle/NuGet packages, Playwright, PyTorch, Hugging Face & Ollama stay read-only with official CLI commands.",
             AccentHex = "#0D9488",
             IconBgHex = "#CCFBF1",
+            DarkAccentHex = "#2DD4BF",
+            DarkIconBgHex = "#0E3C3C",
             IconPathData = "M2.5,4.5 H11.5 M2.5,7.5 H11.5 M2.5,10.5 H8.5",
             IconFillMode = false,
-            ProcessNames = new[] { "uv", "pip", "npm", "pnpm", "ollama", "ollama app", "LM Studio" },
+            ProcessNames = new[] { "uv", "pip", "npm", "pnpm", "bun", "ollama", "ollama app", "LM Studio" },
             DetectInstalled = () =>
                 Directory.Exists(Path.Combine(LocalApp, @"uv\cache")) ||
                 Directory.Exists(Path.Combine(LocalApp, @"pip\Cache")) ||
                 Directory.Exists(Path.Combine(LocalApp, "npm-cache")) ||
                 Directory.Exists(Path.Combine(Roaming, "npm-cache")) ||
+                Directory.Exists(Path.Combine(LocalApp, @"NuGet\v3-cache")) ||
+                Directory.Exists(Path.Combine(LocalApp, @"NuGet\Cache")) ||
+                Directory.Exists(Path.Combine(LocalApp, "go-build")) ||
                 Directory.Exists(Path.Combine(LocalApp, @"pnpm\store")) ||
+                Directory.Exists(Path.Combine(UserHome, @".bun\install\cache")) ||
                 Directory.Exists(Path.Combine(LocalApp, "ms-playwright")) ||
                 Directory.Exists(Path.Combine(UserHome, @".cache\huggingface")) ||
+                Directory.Exists(Path.Combine(UserHome, @".cache\torch")) ||
+                Directory.Exists(Path.Combine(UserHome, @".cargo\registry")) ||
+                Directory.Exists(Path.Combine(UserHome, @".gradle\caches")) ||
+                Directory.Exists(Path.Combine(UserHome, @".nuget\packages")) ||
                 Directory.Exists(Path.Combine(UserHome, ".ollama")) ||
                 Directory.Exists(Path.Combine(UserHome, @".cache\lm-studio")),
             ResolveDefaultRadarPath = _ =>
@@ -173,6 +195,8 @@ public static class ZoneCatalog
             SubtitleEn = "Covers verified top-level offline Electron caches for Cursor, Windsurf, and Trae (per-IDE process locking) plus read-only state.vscdb & workspaceStorage telemetry; hard-protects User, auth & extensions.",
             AccentHex = "#7C3AED",
             IconBgHex = "#F3E8FF",
+            DarkAccentHex = "#C4B5FD",
+            DarkIconBgHex = "#311E5E",
             IconPathData = "M4.5,4 L2,7 L4.5,10 M9.5,4 L12,7 L9.5,10 M8,3 L6,11",
             IconFillMode = false,
             ProcessNames = new[] { "Cursor", "Windsurf", "Trae" },
@@ -206,6 +230,8 @@ public static class ZoneCatalog
             SubtitleEn = "Strict read-only radar: audits WSL2 / Docker ext4.vhdx virtual disks, Cline / Roo Code / Continue storage, ComfyUI assets, and read-only community diagnostic packs (0 deletions).",
             AccentHex = "#0369A1",
             IconBgHex = "#E0F2FE",
+            DarkAccentHex = "#7DD3FC",
+            DarkIconBgHex = "#103852",
             IconPathData = "M2.5,5 C2.5,3.4 4.5,2.5 7,2.5 C9.5,2.5 11.5,3.4 11.5,5 V9.5 C11.5,11.1 9.5,12 7,12 C4.5,12 2.5,11.1 2.5,9.5 Z M2.5,5 C2.5,6.5 4.5,7.4 7,7.4 C9.5,7.4 11.5,6.5 11.5,5",
             IconFillMode = false,
             ProcessNames = new[] { "Docker Desktop", "com.docker.backend", "vmmem", "vmmemWSL" },

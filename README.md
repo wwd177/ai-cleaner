@@ -1,4 +1,4 @@
-# AI 清理助手 (AI Cleaner for Windows) v3.2
+# AI 清理助手 (AI Cleaner for Windows) v3.3
 
 简体中文 | [English](./README.en.md)
 
@@ -8,20 +8,22 @@
 [![.NET 10](https://img.shields.io/badge/.NET-10%20WPF-2563EB.svg)](https://dotnet.microsoft.com/download/dotnet/10.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-0A7A4E.svg)](./LICENSE)
 
-面向 Windows 10 / 11 的原生 `.NET 10 + WPF` 白蓝玻璃材质 **跨平台 AI 生态安全清理与空间诊断工具**，覆盖 **7 大 AI 生态专区**，集成 **跨区总览与 Top 10 空间大户排行**、**中英文实时无重启切换**、**受控只读社区诊断包体系**、**可选轻量系统托盘低空间预警**、版本化 **CLI JSON 接口**、官方 **只读 Agent Skill** 以及 **Scoop / WinGet 分发清单**。
+面向 Windows 10 / 11 的原生 `.NET 10 + WPF` **双主题液态玻璃（冰蓝浅色 × 午夜极光深色）跨平台 AI 生态安全清理与空间诊断工具**，覆盖 **7 大 AI 生态专区**，集成 **交互式 Squarified Treemap 空间地图**、**`Ctrl+K` 全局快捷命令面板**、**拖拽目录即刻只读透视**、**官方安全维护命令一键复制**、**清理历史趋势柱状图**、**配置安全导入导出**、**跨区总览与 Top 10 空间大户**、**中英文实时无重启切换**、**受控只读社区诊断包**、**可选轻量系统托盘预警**、版本化 **CLI JSON 接口** 与 **Scoop / WinGet 分发清单**。
 
 专为重度使用 **Antigravity**、**GPT / Codex Desktop (ChatGPT)**、**DeepSeek Harness (DSH)**、**Claude Code**、**Cursor / Windsurf / Trae**、**WSL2 / Docker VHDX / ComfyUI / Cline** 以及 **uv / pip / npm / pnpm / Playwright / Hugging Face / Ollama** 的开发者设计：在**绝不关闭运行中桌面端、绝不误删会话/回滚副本/扩展/登录态/NTFS 目录联接**的前提下，精准洞察并安全释放磁盘空间。
 
 ---
 
-## v3.2 完整路线图大满贯特性
+## v3.3 旗舰体验与生态进化亮点
 
-- **7 大 AI 生态专区 (`ZoneCatalog`)**：在 v3.0 五专区基础上新增 **AI IDE 专区（Cursor / Windsurf / Trae，支持单 IDE 独立进程锁与 `state.vscdb` O(1) 诊断）** 以及 **本地 AI 生态与虚拟盘雷达（严格只读：WSL2 / Docker `ext4.vhdx` 膨胀巡检、Cline / Roo Code / Continue、ComfyUI 与受控只读社区规则包）**。
-- **跨区总览 Dashboard 与 Top 10 空间大户**：一键汇总全部 7 个专区的绿/黄/蓝/只读诊断总额，展示可点击直达的专区卡片与跨区 Top 10 空间占用排行，支持双击定位文件夹或「空间雷达」下钻。
-- **中英文界面实时切换（i18n）**：顶部右上角 `EN / 中文` 按钮零重启即时切换全界面语言，自动持久化至 `settings.json`。
-- **受控只读社区诊断包 (`packs/`)**：允许开发者将遵循 `mode: "read-only"` 规范的社区 JSON 诊断包放入 `%LOCALAPPDATA%\AICleaner\packs\`（仓库附带 [community-ai-radar.example.json](./packs/community-ai-radar.example.json)，覆盖 Zed AI、Aider、Jan、GPT4All、OpenHands），引擎严格阻断 `..` 穿越、敏感目录与任何写权限。
-- **可选轻量系统托盘低空间预警**：默认完全关闭（零后台常驻、零网络遥测）；在「规则 / 白名单」弹窗中主动开启后，仅在本机定时巡检固定盘剩余空间并在低于设定阈值（默认 30 GB）时温和提醒。
-- **GUI 工作区管理器 + CLI JSON (`schemaVersion: 1.0`) + Agent Skill + Scoop / WinGet 清单**：完整覆盖桌面交互、终端自动化、AI Agent 集成与主流包管理器分发（见 [packaging/](./packaging/)）。
+- **冰蓝浅色 × 午夜极光深色双主题零重启切换 (`Ctrl+T`)**：全套 `DynamicResource` 液态玻璃语义色板 + 顶部 1px 镜面高光描边 + Windows 11 原生 DWM 暗色标题栏/边框/圆角同步，所有主窗口与弹窗无缝适配，保持 60FPS 与锐利 ClearType 字体渲染。
+- **交互式 Squarified Treemap 空间地图与面包屑下钻**：在「空间雷达」中一键切换 **空间地图 (Treemap) / 列表视图**，面积严格按字节占比排布并自动合并尾项，支持悬停查看详情、双击目录向内下钻、顶部面包屑跳转；同时支持**拖拽任意本地目录到窗口直接开启只读 Treemap 透视**（前置纯字符串拦截 UNC/网络路径）。
+- **`Ctrl+K` 全局玻璃态快捷命令面板**：键盘模糊搜索直达 7 大 AI 专区、全区扫描、跨区总览 (`Ctrl+D`)、空间地图、深浅主题切换、中英切换、清理历史趋势与手动检查 GitHub 新版本（默认零后台联网）。
+- **2026 新兴 AI 开发生态全面扩容 + 官方安全维护命令胶囊**：
+  - **Claude 专区（严格只读）**：新增巡检 **Claude Desktop `vm_bundles` 沙盒虚机（常达 10–20 GB）**、Electron 缓存与 `.local\share\claude\versions`。
+  - **AI 工具链专区**：绿区新增 `NuGet HTTP v3-cache` 与 `go-build` 纯临时编译/下载缓存；只读雷达新增 **Bun**、**PyTorch**、**Cargo**、**Gradle**、**NuGet 全局包库**与 **Go 模块库**，并在透视条智能浮现 **「复制维护命令」**（`pnpm store prune`、`bun pm cache rm`、`ollama list`、`hf cache delete`、`dotnet nuget locals all --clear`、`wsl --shutdown` 等）。
+- **清理历史柱状趋势图 & 事务级配置备份导入/导出**：历史弹窗新增最近 12 次释放量渐变柱状图；设置弹窗支持导出 JSON 备份并在导入前对全部路径与阈值做整体安全校验。
+- **84 项内置回归自检**：覆盖双主题/双语对齐、Treemap 面积算法、拖入 UNC 前置阻断、事务级配置导入防注入、执行器越权反例与 7 专区安全契约。
 
 ---
 

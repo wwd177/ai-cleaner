@@ -11,7 +11,7 @@ namespace AICleaner;
 public static class CliRunner
 {
     public const string SchemaVersion = "1.0";
-    public const string AppVersion = "3.2.1";
+    public const string AppVersion = "3.3.0";
 
     private const uint AttachParentProcess = 0xFFFFFFFF;
 
@@ -244,6 +244,7 @@ public static class CliRunner
                             fileCount = c.FileCount,
                             junctionCount = c.JunctionCount,
                             recentSkippedCount = c.RecentSkippedCount,
+                            officialCommand = c.OfficialCommand,
                             reason = c.Reason
                         }).ToList()
                     };

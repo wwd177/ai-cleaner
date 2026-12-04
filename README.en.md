@@ -1,4 +1,4 @@
-# AI Cleaner for Windows v3.2
+# AI Cleaner for Windows v3.3
 
 [简体中文](./README.md) | English
 
@@ -8,21 +8,20 @@
 [![.NET 10](https://img.shields.io/badge/.NET-10%20WPF-2563EB.svg)](https://dotnet.microsoft.com/download/dotnet/10.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-0A7A4E.svg)](./LICENSE)
 
-A native `.NET 10 + WPF` frosted-glass disk maintenance & space diagnostic utility for Windows 10 / 11 AI developers spanning **7 AI ecosystem zones**, complete with a **Cross-Zone Top-10 Overview Dashboard**, **live Chinese / English UI switching**, **controlled read-only community diagnostic packs**, **opt-in lightweight tray low-space alerts**, a versioned **CLI JSON interface**, an official **read-only Agent Skill**, and **Scoop / WinGet manifests**.
+A native `.NET 10 + WPF` **Dual-Theme Liquid Glass (Glacier Light × Midnight Aurora Dark)** disk maintenance & space diagnostic utility for Windows 10 / 11 AI developers spanning **7 AI ecosystem zones**, featuring an **Interactive Squarified Treemap Space Radar**, **`Ctrl+K` Command Palette**, **Drag-and-Drop Read-Only Folder Analysis**, **Official CLI Command Copy Chips**, **Cleanup Trend Bar Chart**, **Transactional Settings Backup Import/Export**, **Cross-Zone Top-10 Overview**, **instant EN/ZH switching**, **controlled read-only community packs**, and **CLI JSON (`schemaVersion: 1.0`)**.
 
 ---
 
-## What's New in v3.2 (Full Roadmap Complete)
+## What's New in v3.3
 
-- **7 Extensible AI Ecosystem Zones (`ZoneCatalog`)**:
-  - **Antigravity (`antigravity`)**, **GPT / Codex (`gpt-codex`)**, **DeepSeek Harness (`deepseek-harness`)**, **Claude Code (`claude-code`, strict read-only)**, **AI Toolchains (`ai-toolchains`)**.
-  - **AI IDEs Zone (`ai-ides`) — Cursor / Windsurf / Trae**: Verified top-level offline Electron cache cleanup with **per-IDE process locking** + O(1) read-only `state.vscdb` & `workspaceStorage` radar; permanently protects `User`, auth storage, extensions, and `CachedExtensionVSIXs`.
-  - **Local AI & VHDX Radar (`local-ai-ecosystem`, strict read-only)**: Audits **WSL2 / Docker Desktop `ext4.vhdx`** virtual disk bloat (with `wsl --shutdown` + `Optimize-VHD` guidance), **Cline / Roo Code / Continue**, **ComfyUI**, and **controlled read-only community packs**.
-- **Cross-Zone Overview Dashboard & Top-10 Heavyweights**: One-click global rollup across all 7 zones with clickable zone tiles and a Top-10 largest space consumers table.
-- **Instant Bilingual UI (`EN / 中文`)**: Live zero-restart UI language toggle persisted in `settings.json`.
-- **Controlled Read-Only Community Packs (`packs/`)**: Drop `mode: "read-only"` JSON packs into `%LOCALAPPDATA%\AICleaner\packs\` (see [packs/README.md](./packs/README.md) & [community-ai-radar.example.json](./packs/community-ai-radar.example.json)). Strictly blocks non-read-only modes, `..` traversal, wildcards, UNC paths, OS/credential dirs, and NTFS junctions.
-- **Opt-In Lightweight Tray Low-Space Alert**: Off by default (zero background footprint, zero network telemetry). When explicitly enabled in Settings, monitors local fixed drives and notifies when free space drops below your threshold.
-- **Scoop & WinGet Packaging Manifests**: Ready-to-submit manifests and sync script in [packaging/](./packaging/).
+- **Dual-Theme Liquid Glass (`Ctrl+T`)**: Instant zero-restart switching between **Glacier Light** and **Midnight Aurora Dark** powered by `DynamicResource` design tokens, 1px specular top highlights, and native Windows 11 DWM caption/border/corner synchronization across all windows and dialogs.
+- **Interactive Squarified Treemap & Clickable Breadcrumbs**: Toggle between visual **Treemap** and **List View** inside Space Radar with zero redundant rescans, hover telemetry, double-click folder drill-down, and **drag-and-drop any local folder** directly onto the window (pre-validated to block UNC/network paths before filesystem access).
+- **Global Command Palette (`Ctrl+K`)**: Keyboard-first fuzzy launcher for all 7 AI zones, parallel rescans, Space Radar, theme/language toggles, history trends, settings backups, and user-initiated GitHub release check (zero background telemetry).
+- **2026 AI Developer Cache Expansion + Official CLI Copy Chips**:
+  - **Claude Zone (Strict Read-Only)**: Audits **Claude Desktop `vm_bundles`** (often 10–20 GB), Electron caches, and `.local\share\claude\versions`.
+  - **AI Toolchains Zone**: Adds expired `NuGet HTTP v3-cache` & `go-build` to safe green sweeps; adds read-only radar for **Bun**, **PyTorch**, **Cargo**, **Gradle**, **NuGet packages**, and **Go modcache** with one-click copy of official safe CLI commands (`pnpm store prune`, `bun pm cache rm`, `ollama list`, `hf cache delete`, `dotnet nuget locals all --clear`, `wsl --shutdown`).
+- **History Space-Freed Trend Chart & Transactional Config Import/Export**: Visual bar chart of the last 12 cleanup runs plus fail-closed JSON settings backup export/import.
+- **84 Built-In Self-Tests (`--self-test`)**: Verifies dual-theme/i18n parity, Squarified Treemap math, UNC drop guard, hostile config import rejection, executor gates, and 7-zone contracts.
 
 ---
 
