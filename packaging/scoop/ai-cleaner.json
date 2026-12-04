@@ -1,5 +1,5 @@
 ﻿{
-    "version":  "3.4.0",
+    "version":  "3.4.1",
     "description":  "Safe Windows AI ecosystem disk cleaner \u0026 space diagnostic radar (Antigravity, GPT/Codex, DeepSeek Harness, Claude Code, AI IDEs, Toolchains \u0026 WSL2/VHDX).",
     "homepage":  "https://github.com/wwd177/ai-cleaner",
     "license":  "MIT",
@@ -9,8 +9,8 @@
               ],
     "architecture":  {
                          "64bit":  {
-                                       "url":  "https://github.com/wwd177/ai-cleaner/releases/download/v3.4.0/AICleaner-win-x64.zip",
-                                       "hash":  "ca9a00d53d12eee4108e6c24a09d05b2af2ec30cd6757dbb89479b5c383d679d"
+                                       "url":  "https://github.com/wwd177/ai-cleaner/releases/download/v3.4.1/AICleaner-win-x64.zip",
+                                       "hash":  "e546e0073b841d3c2ee3b14c02335113eaea59f7f9f5c1221d2f9dcedccb4cf2"
                                    }
                      },
     "bin":  "AICleaner.exe",
