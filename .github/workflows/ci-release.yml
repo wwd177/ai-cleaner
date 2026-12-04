@@ -130,6 +130,8 @@ jobs:
           if (-not (Test-Path "$verifyDir\scripts\CodexCleaner\CodexCleaner.ps1") -or -not (Test-Path "$verifyDir\scripts\CodexCleaner\Manage-ScheduledTask.ps1")) {
             throw "Release ZIP missing scripts\CodexCleaner PowerShell scripts!"
           }
+          & "$verifyDir\scripts\CodexCleaner\CodexCleaner.ps1" -Mode ScheduledTemp
+          if ($LASTEXITCODE -ne 0) { throw "Packaged scheduled adapter preview failed ($LASTEXITCODE)." }
 
           function Invoke-CliCaptured([string[]]$CliArgs, [int]$TimeoutMs = 120000) {
             $psi = [System.Diagnostics.ProcessStartInfo]::new()
@@ -218,6 +220,7 @@ jobs:
             $fUv = Join-Path $uvCache "ci-expired.whl"
             [IO.File]::WriteAllBytes($fUv, $payload4k); $createdFiles.Add($fUv)
             [IO.File]::SetLastWriteTimeUtc($fUv, [DateTime]::UtcNow.AddDays(-30))
+            [IO.File]::SetCreationTimeUtc($fUv, [DateTime]::UtcNow.AddDays(-30))
 
             $dockerParent = Join-Path $env:LOCALAPPDATA "Docker"
             $dockerWsl = Join-Path $dockerParent "wsl"
