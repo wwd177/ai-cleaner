@@ -110,7 +110,7 @@ jobs:
           "$hash  AICleaner-win-x64.zip" | Set-Content -LiteralPath .\dist\release\SHA256SUMS.txt -Encoding ASCII -NoNewline
           Write-Host "Packaged: $zipPath ($hash)"
 
-      - name: Verify extracted release ZIP (--self-test & 7-zone CLI JSON fixtures)
+      - name: Verify extracted release ZIP (--self-test & 8-zone CLI JSON fixtures)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -163,17 +163,17 @@ jobs:
             throw "Self-test failed (ExitCode=$($st.ExitCode))"
           }
 
-          Write-Host "--- 2. Verifying --list-zones --json (exact 7-zone slug set) ---"
+          Write-Host "--- 2. Verifying --list-zones --json (exact 8-zone slug set) ---"
           $lz = Invoke-CliCaptured @("--list-zones", "--json")
           if ($lz.ExitCode -ne 0) { throw "--list-zones failed: ExitCode=$($lz.ExitCode) StdErr=$($lz.StdErr)" }
           $lzObj = $lz.StdOut | ConvertFrom-Json
-          $expectedSlugs = @('antigravity', 'gpt-codex', 'deepseek-harness', 'claude-code', 'ai-toolchains', 'ai-ides', 'local-ai-ecosystem')
+          $expectedSlugs = @('antigravity', 'gpt-codex', 'deepseek-harness', 'claude-code', 'ai-toolchains', 'ai-ides', 'local-ai-ecosystem', 'system-drives')
           $actualSlugs = @($lzObj.zones | ForEach-Object { $_.slug })
           $missing = @($expectedSlugs | Where-Object { $actualSlugs -notcontains $_ })
           if ($lzObj.schemaVersion -ne "1.0" -or $actualSlugs.Count -ne $expectedSlugs.Count -or $missing.Count -gt 0) {
             throw "Unexpected --list-zones payload: schema=$($lzObj.schemaVersion) actual=$($actualSlugs -join ',')"
           }
-          Write-Host "All 7 zones verified: $($actualSlugs -join ', ')"
+          Write-Host "All 8 zones verified: $($actualSlugs -join ', ')"
 
           Write-Host "--- 3. Seeding non-empty Claude Code, AI Toolchains & Local AI fixtures ---"
           $createdRoots = New-Object System.Collections.Generic.List[string]
