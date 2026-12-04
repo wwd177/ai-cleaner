@@ -11,7 +11,7 @@ namespace AICleaner;
 public static class CliRunner
 {
     public const string SchemaVersion = "1.0";
-    public const string AppVersion = "3.4.1";
+    public const string AppVersion = "3.5.0";
 
     private const uint AttachParentProcess = 0xFFFFFFFF;
 
@@ -49,6 +49,8 @@ public static class CliRunner
                 "--self-test" => RunSelfTest(args),
                 "--list-zones" => RunListZones(args),
                 "--dry-run" => RunDryRun(args),
+                "--automation-preview" or "--automation-apply" when args.Length == 1 =>
+                    AutomationCleanupRunner.Run(apply: cmd == "--automation-apply"),
                 _ => HandleUnknownCommand(args[0])
             };
         }
@@ -79,12 +81,13 @@ public static class CliRunner
     private static int RunHelp()
     {
         string text =
-            $"AI Cleaner v{AppVersion} (Read-Only CLI & Safety Diagnostics)\n" +
+            $"AI Cleaner v{AppVersion} (Disk Diagnostics & Maintenance)\n" +
             "Usage:\n" +
             "  AICleaner.exe --list-zones [--json] [--output <path>]\n" +
             "  AICleaner.exe --dry-run [--json] [--zone <slug>] [--output <path>]\n" +
             "  AICleaner.exe --self-test [<output-path>]\n" +
-            "  AICleaner.exe --qa-capture <output-dir>\n\n" +
+            "  AICleaner.exe --qa-capture <output-dir>\n" +
+            "  For interactive or scheduled maintenance use scripts/CodexCleaner/CodexCleaner.ps1.\n\n" +
             "Zone slugs: " + string.Join(", ", ZoneCatalog.All.Select(z => z.Slug)) + "\n" +
             "Exit codes: 0=ok, 1=test/runtime failure, 2=invalid arguments, 3=partial scan (access denied/cancelled)";
         WriteOutput(text, outputPath: null, isJson: false);
@@ -250,6 +253,7 @@ public static class CliRunner
                             tierBadge = c.TierBadge,
                             actionType = c.ActionType.ToString(),
                             canSelect = c.CanSelect,
+                            scanSkippedReasons = c.ScanSkippedReasons,
                             isReadOnlyDiagnostic = c.IsReadOnlyDiagnostic,
                             isCautionAlert = c.IsCautionAlert,
                             sizeBytes = c.SizeBytes,

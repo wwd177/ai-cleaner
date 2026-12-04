@@ -1,4 +1,5 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -103,14 +104,19 @@ public static class SettingsStore
         nameof(CleanerSettings.WhitelistedPaths)
     };
 
-    // Signature top-level keys from scan reports / audit logs that MUST NEVER be accepted as settings backups
-    private static readonly HashSet<string> ForbiddenReportKeys = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "zones", "candidates", "readOnly", "recycleBin", "outcomes", "summary", "appVersion", "generatedAt"
-    };
+    // These eight fields have been serialized since the first public configuration format (v2.3).
+    private static readonly string[] RequiredPolicyKeys =
+    [
+        nameof(CleanerSettings.TempMinAgeDays), nameof(CleanerSettings.WorkspaceMinSizeMB),
+        nameof(CleanerSettings.WorkspaceMinAgeDays), nameof(CleanerSettings.CustomCodexCacheRoot),
+        nameof(CleanerSettings.ExtraWorkspaceRoots), nameof(CleanerSettings.ExtraProtectedSubtrees),
+        nameof(CleanerSettings.ExtraBackupDirs), nameof(CleanerSettings.WhitelistedPaths)
+    ];
+    private static readonly JsonSerializerOptions SettingsReadOptions = new() { PropertyNameCaseInsensitive = true };
 
     public static readonly string DefaultSettingsPath = Path.Combine(SafetyGuard.AppDataBase, "settings.json");
     private static string? _settingsPathOverride;
+    internal static string? IsolatedTestDirectory => Path.GetDirectoryName(_settingsPathOverride);
     public static string SettingsPath => _settingsPathOverride ?? DefaultSettingsPath;
 
     private static readonly object Sync = new();
@@ -139,8 +145,12 @@ public static class SettingsStore
         try
         {
             var fi = new FileInfo(path);
-            if (!fi.Exists) return (false, DateTime.MinValue, -1);
+            _ = File.GetAttributes(path);
             return (true, fi.LastWriteTimeUtc, fi.Length);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return (false, DateTime.MinValue, -1);
         }
         catch
         {
@@ -164,17 +174,23 @@ public static class SettingsStore
             return action();
 
         using var mutex = new Mutex(false, @"Local\AICleaner_Settings_Mutex_v1");
+        return WithMutex(mutex, TimeSpan.FromSeconds(5), action);
+    }
+
+    internal static T WithMutex<T>(Mutex mutex, TimeSpan timeout, Func<T> action)
+    {
         bool acquired = false;
         try
         {
             try
             {
-                acquired = mutex.WaitOne(TimeSpan.FromSeconds(5));
+                acquired = mutex.WaitOne(timeout);
             }
             catch (AbandonedMutexException)
             {
                 acquired = true;
             }
+            if (!acquired) throw new TimeoutException("Timed out waiting for the settings write lock.");
             return action();
         }
         finally
@@ -184,6 +200,39 @@ public static class SettingsStore
                 try { mutex.ReleaseMutex(); } catch { }
             }
         }
+    }
+
+    private static CleanerSettings ReadValidatedSettings(string path)
+    {
+        // Keep one handle for the size check and read, including during an atomic replacement by another instance.
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        if (stream.Length is <= 0 or > 2 * 1024 * 1024) throw new InvalidDataException("Invalid settings file size.");
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        using var doc = JsonDocument.Parse(reader.ReadToEnd());
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Expected a settings object.");
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in root.EnumerateObject())
+        {
+            if (!RecognizedSettingsKeys.Contains(field.Name) || !seen.Add(field.Name) || field.Value.ValueKind == JsonValueKind.Null)
+                throw new InvalidDataException($"Unknown, duplicate, or null settings field: {field.Name}.");
+        }
+        foreach (var key in RequiredPolicyKeys)
+            if (!seen.Contains(key)) throw new InvalidDataException($"Required settings field is missing: {key}.");
+
+        var parsed = root.Deserialize<CleanerSettings>(SettingsReadOptions)!;
+        if (!CleanerSettings.CurrentFormatTag.Equals(parsed.FormatTag, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Unsupported settings FormatTag.");
+        if (parsed.TempMinAgeDays is < 1 or > 90 || parsed.WorkspaceMinSizeMB is < 20 or > 5000 ||
+            parsed.WorkspaceMinAgeDays is < 3 or > 180 || parsed.LowSpaceAlertThresholdGB is < 5 or > 200)
+            throw new InvalidDataException("Settings thresholds are outside the allowed range.");
+        foreach (var entry in parsed.ExtraWorkspaceRoots.Concat(parsed.ExtraBackupDirs)
+                     .Concat(parsed.ExtraProtectedSubtrees).Concat(parsed.WhitelistedPaths))
+        {
+            if (string.IsNullOrWhiteSpace(entry) || !Path.IsPathFullyQualified(entry.Trim()))
+                throw new InvalidDataException("Invalid path in settings policy.");
+        }
+        return parsed;
     }
 
     private static SettingsSnapshot LoadFromDiskLocked(string path)
@@ -196,15 +245,7 @@ public static class SettingsStore
 
         try
         {
-            var text = File.ReadAllText(path, Encoding.UTF8);
-            using (var doc = JsonDocument.Parse(text))
-            {
-                if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                    throw new InvalidDataException("Root JSON value is not an object.");
-            }
-            var parsed = JsonSerializer.Deserialize<CleanerSettings>(text)
-                         ?? throw new InvalidDataException("Deserialized settings object is null.");
-            var clean = NormalizeSettings(parsed);
+            var clean = NormalizeSettings(ReadValidatedSettings(path));
             var (ex2, mt2, ln2) = ProbeFileStamp(path);
             return BuildSnapshot(clean, path, ex2, mt2, ln2, loadFailed: false, loadError: null);
         }
@@ -258,6 +299,22 @@ public static class SettingsStore
     }
 
     /// <summary>Forces an immediate re-read from disk (used before destructive operations to sync cross-process edits).</summary>
+    // Bind only fields which authorize a mutation. Updating audit totals during a batch must not invalidate it.
+    internal static string GetCleanupPolicyRevision()
+    {
+        var snapshot = GetOrLoadSnapshot(forceReload: true);
+        if (snapshot.LoadFailed) throw new InvalidDataException(snapshot.LoadError);
+        var s = snapshot.Data;
+        var paths = s.ExtraProtectedSubtrees.Concat(s.WhitelistedPaths).Concat(s.ExtraWorkspaceRoots)
+            .Concat(s.ExtraBackupDirs);
+        if (!string.IsNullOrWhiteSpace(s.CustomCodexCacheRoot)) paths = paths.Append(s.CustomCodexCacheRoot);
+        if (!SafeFileHandleOps.TryValidatePolicyPaths(paths, out var reason))
+            throw new InvalidDataException(reason);
+        var fields = new { s.TempMinAgeDays, s.WorkspaceMinAgeDays, s.WorkspaceMinSizeMB, s.CustomCodexCacheRoot,
+            s.ExtraWorkspaceRoots, s.ExtraBackupDirs, s.ExtraProtectedSubtrees, s.WhitelistedPaths };
+        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(fields)));
+    }
+
     public static CleanerSettings ReloadFromDisk() => GetOrLoadSnapshot(forceReload: true).Data.Clone();
 
     private static List<string> CleanPathList(List<string>? raw) =>
@@ -582,99 +639,7 @@ public static class SettingsStore
                 message = en ? "Selected backup file does not exist." : "所选配置备份文件不存在。";
                 return false;
             }
-            var fi = new FileInfo(filePath);
-            if (fi.Length <= 0 || fi.Length > 2 * 1024 * 1024)
-            {
-                message = en ? "Backup file is empty or exceeds the 2 MB safety limit." : "配置文件为空或超过 2 MB 安全上限，已拒绝导入。";
-                return false;
-            }
-
-            string raw = File.ReadAllText(filePath, Encoding.UTF8);
-
-            // Strict top-level schema validation BEFORE deserializing into CleanerSettings
-            // Prevents accidentally importing a dry-run scan report or audit log and wiping user protections!
-            using (var doc = JsonDocument.Parse(raw))
-            {
-                if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                {
-                    message = en ? "Backup JSON root must be an object." : "配置备份根结构必须是 JSON 对象。";
-                    return false;
-                }
-
-                int recognizedCount = 0;
-                int unknownCount = 0;
-                bool hasValidFormatTag = false;
-                bool hasPolicyOrProtectionKey = false;
-
-                foreach (var prop in doc.RootElement.EnumerateObject())
-                {
-                    if (ForbiddenReportKeys.Contains(prop.Name))
-                    {
-                        message = en
-                            ? $"Selected file looks like a scan report or audit log (found \"{prop.Name}\"), NOT a settings backup. Import blocked to protect your whitelist."
-                            : $"所选文件疑似扫描体检报告或审计日志（包含字段 \"{prop.Name}\"），而非配置备份！已拦截导入以防清空您的自定义白名单与保护目录。";
-                        return false;
-                    }
-                    if (RecognizedSettingsKeys.Contains(prop.Name))
-                    {
-                        recognizedCount++;
-                        if (prop.Name.Equals(nameof(CleanerSettings.FormatTag), StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (prop.Value.ValueKind == JsonValueKind.String &&
-                                CleanerSettings.CurrentFormatTag.Equals(prop.Value.GetString(), StringComparison.OrdinalIgnoreCase))
-                            {
-                                hasValidFormatTag = true;
-                            }
-                            else
-                            {
-                                message = en ? "Unsupported settings FormatTag." : "配置备份 FormatTag 不受支持，已拒绝导入。";
-                                return false;
-                            }
-                        }
-                        else if (prop.Name.Equals(nameof(CleanerSettings.TempMinAgeDays), StringComparison.OrdinalIgnoreCase) ||
-                                 prop.Name.Equals(nameof(CleanerSettings.WorkspaceMinSizeMB), StringComparison.OrdinalIgnoreCase) ||
-                                 prop.Name.Equals(nameof(CleanerSettings.WorkspaceMinAgeDays), StringComparison.OrdinalIgnoreCase) ||
-                                 prop.Name.Equals(nameof(CleanerSettings.WhitelistedPaths), StringComparison.OrdinalIgnoreCase) ||
-                                 prop.Name.Equals(nameof(CleanerSettings.ExtraWorkspaceRoots), StringComparison.OrdinalIgnoreCase) ||
-                                 prop.Name.Equals(nameof(CleanerSettings.ExtraProtectedSubtrees), StringComparison.OrdinalIgnoreCase) ||
-                                 prop.Name.Equals(nameof(CleanerSettings.CustomCodexCacheRoot), StringComparison.OrdinalIgnoreCase))
-                        {
-                            hasPolicyOrProtectionKey = true;
-                        }
-                    }
-                    else
-                    {
-                        unknownCount++;
-                    }
-                }
-
-                if (!hasValidFormatTag && (!hasPolicyOrProtectionKey || recognizedCount < 2 || unknownCount > 0))
-                {
-                    message = en
-                        ? "JSON file is not a valid AI Cleaner settings backup (missing recognized settings fields or contains unrecognized keys)."
-                        : "所选 JSON 文件不是有效的 AI 清理助手配置备份（缺少核心设置字段或包含未知字段），已拦截导入以防误清空保护配置。";
-                    return false;
-                }
-            }
-
-            var parsed = JsonSerializer.Deserialize<CleanerSettings>(raw);
-            if (parsed == null)
-            {
-                message = en ? "Invalid JSON settings structure." : "配置文件 JSON 结构无效。";
-                return false;
-            }
-
-            // Strictly validate numeric ranges instead of silently coercing hostile values
-            if (parsed.TempMinAgeDays < 1 || parsed.TempMinAgeDays > 90 ||
-                parsed.WorkspaceMinSizeMB < 20 || parsed.WorkspaceMinSizeMB > 5000 ||
-                parsed.WorkspaceMinAgeDays < 3 || parsed.WorkspaceMinAgeDays > 180 ||
-                parsed.LowSpaceAlertThresholdGB < 5 || parsed.LowSpaceAlertThresholdGB > 200)
-            {
-                message = en
-                    ? "Numeric thresholds in backup file are outside permitted safety ranges."
-                    : "配置文件中的清理天数或体积阈值超出允许的安全范围，已拒绝导入。";
-                return false;
-            }
+            var parsed = ReadValidatedSettings(filePath);
 
             string cacheRoot = (parsed.CustomCodexCacheRoot ?? "").Trim();
             if (!string.IsNullOrEmpty(cacheRoot) && !SafetyGuard.ValidateCustomRootPath(cacheRoot, out var cacheErr))

@@ -154,6 +154,9 @@ public static class DiagnosticPackLoader
             rejectReason = $"env token '{first}' is not in allowlist";
             return false;
         }
+        if (token.Equals("LOCALAPPDATA", StringComparison.OrdinalIgnoreCase) && SettingsStore.IsolatedTestDirectory is string fixtureBase)
+            baseDir = fixtureBase;
+
         if (rawSegs.Skip(1).Any(s => s.Contains('%') || s.Contains(':') || s.Contains('*') || s.Contains('?')))
         {
             rejectReason = "wildcards, colons, or secondary env tokens are forbidden in relative segments";

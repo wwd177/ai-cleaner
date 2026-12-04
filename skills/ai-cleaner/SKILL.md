@@ -1,11 +1,11 @@
 ---
 name: ai-cleaner
-description: Read-only Windows AI workspace, IDE, toolchain & WSL2/VHDX disk diagnostic skill powered by AI Cleaner (AICleaner.exe v3.2+). Use when the user asks to inspect disk usage across Antigravity, GPT/Codex, DeepSeek Harness, Claude Code, AI Toolchains, AI IDEs (Cursor/Windsurf/Trae), or Local AI / WSL2 VHDX and produce an actionable cleanup summary without modifying any files.
+description: Read-only Windows AI workspace, IDE, toolchain & WSL2/VHDX disk diagnostic skill powered by AI Cleaner (AICleaner.exe v3.5+). Use when the user asks to inspect disk usage across Antigravity, GPT/Codex, DeepSeek Harness, Claude Code, AI Toolchains, AI IDEs (Cursor/Windsurf/Trae), Local AI / WSL2 VHDX, or system drives and produce an actionable cleanup summary without modifying any files.
 ---
 
 # AI Cleaner — Read-Only Disk Diagnostic Skill
 
-This skill integrates **AI Cleaner (`AICleaner.exe` v3.0+)** with AI coding agents (**Antigravity**, **Claude Code**, **OpenAI Codex**, and compatible skill runners) to run fast, deterministic, **strictly read-only** disk audits on Windows.
+This skill integrates **AI Cleaner (`AICleaner.exe` v3.5+)** with AI coding agents (**Antigravity**, **Claude Code**, **OpenAI Codex**, and compatible skill runners) to run fast, deterministic, **strictly read-only** disk audits on Windows.
 
 ## Hard Safety Boundary
 
@@ -33,11 +33,11 @@ Always pass `--json` (UTF-8 output) and inspect the process exit code:
 # 1. Discover supported zones and installation status
 & $exe --list-zones --json
 
-# 2. Run a full read-only audit across all 7 zones
+# 2. Run a full read-only audit across all 8 zones
 & $exe --dry-run --json
 
 # 3. Audit a single zone by slug:
-#    antigravity | gpt-codex | deepseek-harness | claude-code | ai-toolchains | ai-ides | local-ai-ecosystem
+#    antigravity | gpt-codex | deepseek-harness | claude-code | ai-toolchains | ai-ides | local-ai-ecosystem | system-drives
 & $exe --dry-run --json --zone ai-ides
 
 # 4. Optional: write JSON directly to a file (useful when stdout is captured elsewhere)

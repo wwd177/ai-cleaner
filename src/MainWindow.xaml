@@ -1,7 +1,7 @@
 <Window x:Class="AICleaner.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="AI 清理助手 v3.4.1 · AI 生态与全盘智能安全维护"
+        Title="AI 清理助手 v3.5.0 · AI 生态与全盘智能安全维护"
         Width="1310" Height="850" MinWidth="1080" MinHeight="690"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource BgCanvas}"
@@ -106,7 +106,7 @@
                                             BorderThickness="1" CornerRadius="5" Padding="5.5,1.5" Margin="7,0,0,0" VerticalAlignment="Center"
                                             Cursor="Hand" MouseLeftButtonUp="BadgeVersion_Click"
                                             ToolTip="点击手动检查 GitHub 最新版本（默认零后台联网）">
-                                        <TextBlock Text="v3.4.1" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource AccentBlue}"/>
+                                        <TextBlock Text="v3.5.0" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource AccentBlue}"/>
                                     </Border>
                                 </StackPanel>
                                 <TextBlock x:Name="TxtBrandSub" Text="AI 生态 + 全盘 8 专区 · 零干扰维护" FontSize="11.5" Foreground="{DynamicResource InkMuted}" Margin="0,1.5,0,0"/>

@@ -877,6 +877,9 @@ public static class SafetyGuard
 
             case ZoneId.GptCodex:
                 if (item.ActionType == CleanActionType.SweepExpiredFiles &&
+                    EqualsAny(key, Path.Combine(LocalApp, "CodexCleaner", "temp")))
+                    return true;
+                if (item.ActionType == CleanActionType.SweepExpiredFiles &&
                     !string.IsNullOrWhiteSpace(settings.CustomCodexCacheRoot) &&
                     ValidateCustomRootPath(settings.CustomCodexCacheRoot, out _) &&
                     EqualsAny(key,
@@ -1084,20 +1087,12 @@ public static class SafetyGuard
         return true;
     }
 
-    public static bool IsFileLocked(string filePath)
+    private readonly record struct FastFsEntry(string FullPath, bool IsDirectory, FileAttributes Attributes,
+        long Length, DateTime CreatedUtc, DateTime LastWriteUtc)
     {
-        try
-        {
-            using var fs = File.Open(filePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-            return false;
-        }
-        catch
-        {
-            return true;
-        }
+        public bool IsReparsePoint => SemanticContentGuard.IsPlaceholderOrLink(Attributes);
+        public DateTime LatestUtc => CreatedUtc > LastWriteUtc ? CreatedUtc : LastWriteUtc;
     }
-
-    private readonly record struct FastFsEntry(string FullPath, bool IsDirectory, bool IsReparsePoint, long Length, DateTime LastWriteUtc);
 
     private static readonly EnumerationOptions FastEnumOpts = new()
     {
@@ -1145,14 +1140,19 @@ public static class SafetyGuard
             stats.AccessDeniedCount++;
             return stats;
         }
-        if ((rootAttrs & FileAttributes.ReparsePoint) != 0)
+        if (SemanticContentGuard.IsPlaceholderOrLink(rootAttrs))
         {
             stats.RootIsJunction = true;
             stats.JunctionCount = 1;
             try { stats.NewestWriteUtc = Directory.GetLastWriteTimeUtc(rootPath); } catch { }
             return stats;
         }
-        try { stats.NewestWriteUtc = Directory.GetLastWriteTimeUtc(rootPath); } catch { }
+        try
+        {
+            var root = new DirectoryInfo(rootPath);
+            stats.NewestWriteUtc = root.LastWriteTimeUtc > root.CreationTimeUtc ? root.LastWriteTimeUtc : root.CreationTimeUtc;
+        }
+        catch { stats.IoErrorCount++; }
 
         if (checkProtectedDescendants && IsComfyUiProjectDirectory(rootPath))
         {
@@ -1192,7 +1192,7 @@ public static class SafetyGuard
                 stats.IoErrorCount++;
                 continue;
             }
-            if ((currAttrs & FileAttributes.ReparsePoint) != 0)
+            if (SemanticContentGuard.IsPlaceholderOrLink(currAttrs))
             {
                 stats.JunctionCount++;
                 continue;
@@ -1205,8 +1205,9 @@ public static class SafetyGuard
                     static (ref FileSystemEntry entry) => new FastFsEntry(
                         entry.ToFullPath(),
                         entry.IsDirectory,
-                        (entry.Attributes & FileAttributes.ReparsePoint) != 0,
+                        entry.Attributes,
                         entry.IsDirectory ? 0 : entry.Length,
+                        entry.CreationTimeUtc.UtcDateTime,
                         entry.LastWriteTimeUtc.UtcDateTime),
                     FastEnumOpts);
 
@@ -1240,8 +1241,8 @@ public static class SafetyGuard
                         stats.JunctionCount++;
                         continue;
                     }
-                    if (item.LastWriteUtc > stats.NewestWriteUtc)
-                        stats.NewestWriteUtc = item.LastWriteUtc;
+                    if (item.LatestUtc > stats.NewestWriteUtc)
+                        stats.NewestWriteUtc = item.LatestUtc;
 
                     if (checkProtectedDescendants)
                     {
@@ -1332,7 +1333,7 @@ public static class SafetyGuard
 
                     if (entry is FileInfo fi)
                     {
-                        if (minAgeDays > 0 && fi.LastWriteTimeUtc > cutoffUtc) { st.SkippedRecent++; continue; }
+                        if (minAgeDays > 0 && (fi.LastWriteTimeUtc > cutoffUtc || fi.CreationTimeUtc > cutoffUtc)) { st.SkippedRecent++; continue; }
                         st.EligibleFiles++;
                         st.EligibleBytes += fi.Length;
                         if (fi.LastWriteTimeUtc > st.NewestEligibleUtc) st.NewestEligibleUtc = fi.LastWriteTimeUtc;
@@ -1407,16 +1408,11 @@ public static class SafetyGuard
         return GetAllZoneProcesses()[zone];
     }
 
-    public static SweepStats SweepFiles(string rootPath, int minAgeDays, bool doApply, bool pruneEmptySubdirs, CancellationToken ct = default, Func<bool>? shouldAbort = null)
+    public static SweepStats PreviewSweepFiles(string rootPath, int minAgeDays, CancellationToken ct = default)
     {
         var st = new SweepStats();
         ct.ThrowIfCancellationRequested();
-        if (shouldAbort?.Invoke() == true)
-        {
-            st.AbortedByCallback = true;
-            return st;
-        }
-        if (!TryNormalizePath(rootPath, out var rootKey) || !Directory.Exists(rootPath))
+        if (!TryNormalizePath(rootPath, out _) || !Directory.Exists(rootPath))
             return st;
         if (IsProtectedForTraversal(rootPath))
         {
@@ -1431,18 +1427,11 @@ public static class SafetyGuard
 
         var cutoffUtc = minAgeDays <= 0 ? DateTime.MaxValue : DateTime.UtcNow.AddDays(-minAgeDays);
         var stack = new Stack<string>();
-        var visitedSubdirs = new List<string>();
         stack.Push(rootPath);
-        int processedSinceAbortCheck = 0;
 
         while (stack.Count > 0)
         {
             ct.ThrowIfCancellationRequested();
-            if (shouldAbort?.Invoke() == true)
-            {
-                st.AbortedByCallback = true;
-                return st;
-            }
             var curr = stack.Pop();
             DirectoryInfo di;
             try { di = new DirectoryInfo(curr); } catch { continue; }
@@ -1451,8 +1440,6 @@ public static class SafetyGuard
                 st.SkippedJunctions++;
                 continue;
             }
-            if (NormalizePath(curr) != rootKey)
-                visitedSubdirs.Add(curr);
 
             try
             {
@@ -1461,8 +1448,9 @@ public static class SafetyGuard
                     static (ref FileSystemEntry entry) => new FastFsEntry(
                         entry.ToFullPath(),
                         entry.IsDirectory,
-                        (entry.Attributes & FileAttributes.ReparsePoint) != 0,
+                        entry.Attributes,
                         entry.IsDirectory ? 0 : entry.Length,
+                        entry.CreationTimeUtc.UtcDateTime,
                         entry.LastWriteTimeUtc.UtcDateTime),
                     FastEnumOpts);
 
@@ -1497,55 +1485,17 @@ public static class SafetyGuard
                         continue;
                     }
 
-                    if (shouldAbort != null && (++processedSinceAbortCheck >= 32 || doApply))
-                    {
-                        processedSinceAbortCheck = 0;
-                        if (shouldAbort())
-                        {
-                            st.AbortedByCallback = true;
-                            return st;
-                        }
-                    }
-
                     try
                     {
                         if (entry.IsReparsePoint) { st.SkippedJunctions++; continue; }
                         if (IsProtectedForDelete(entry.FullPath)) { st.SkippedProtected++; continue; }
-                        if (minAgeDays > 0 && entry.LastWriteUtc > cutoffUtc) { st.SkippedRecent++; continue; }
-
-                        // Fast path: during read-only preview (doApply == false), skip opening write handles
-                        // (avoids Defender hooks & speeds up scans 5x). Always verify locks live on doApply == true!
-                        if (doApply && IsFileLocked(entry.FullPath)) { st.SkippedLocked++; continue; }
+                        if (minAgeDays > 0 && entry.LatestUtc > cutoffUtc) { st.SkippedRecent++; continue; }
 
                         long len = entry.Length;
                         st.EligibleFiles++;
                         st.EligibleBytes += len;
                         if (entry.LastWriteUtc > st.NewestEligibleUtc) st.NewestEligibleUtc = entry.LastWriteUtc;
 
-                        if (doApply)
-                        {
-                            try
-                            {
-                                // Re-verify FULL ancestor chain up to drive root + live attributes immediately before unlink
-                                if (HasReparsePointInChain(entry.FullPath) ||
-                                    !TryGetAttributes(entry.FullPath, out var liveAttrs) ||
-                                    (liveAttrs & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
-                                {
-                                    st.SkippedJunctions++;
-                                    continue;
-                                }
-                                if ((liveAttrs & FileAttributes.ReadOnly) != 0)
-                                    File.SetAttributes(entry.FullPath, liveAttrs & ~FileAttributes.ReadOnly);
-                                File.Delete(entry.FullPath);
-                                st.DeletedFiles++;
-                                st.DeletedBytes += len;
-                            }
-                            catch (Exception ex)
-                            {
-                                st.SkippedLocked++;
-                                if (st.Errors.Count < 15) st.Errors.Add($"{Path.GetFileName(entry.FullPath)}: {ex.Message}");
-                            }
-                        }
                     }
                     catch (UnauthorizedAccessException) { st.AccessDeniedCount++; }
                     catch (IOException ex)
@@ -1566,95 +1516,7 @@ public static class SafetyGuard
             catch { st.IoErrorCount++; }
         }
 
-        if (doApply && pruneEmptySubdirs && visitedSubdirs.Count > 0 && !st.AbortedByCallback)
-        {
-            foreach (var d in visitedSubdirs.OrderByDescending(x => x.Length))
-            {
-                if (shouldAbort?.Invoke() == true)
-                {
-                    st.AbortedByCallback = true;
-                    break;
-                }
-                try
-                {
-                    if (IsProtectedForDelete(d) || HasReparsePointInChain(d)) continue;
-                    var di = new DirectoryInfo(d);
-                    if (minAgeDays > 0 && di.LastWriteTimeUtc > cutoffUtc) continue;
-                    if (!di.EnumerateFileSystemInfos().Any())
-                    {
-                        Directory.Delete(d, false);
-                        st.PrunedEmptyDirs++;
-                    }
-                }
-                catch { }
-            }
-        }
         return st;
-    }
-
-    // Native Win32 Recycle Bin via SHFileOperationW (zero extra dependencies)
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct SHFILEOPSTRUCT
-    {
-        public IntPtr hwnd;
-        public uint wFunc;
-        public string pFrom;
-        public string? pTo;
-        public ushort fFlags;
-        [MarshalAs(UnmanagedType.Bool)]
-        public bool fAnyOperationsAborted;
-        public IntPtr hNameMappings;
-        public string? lpszProgressTitle;
-    }
-
-    private const uint FO_DELETE = 0x0003;
-    private const ushort FOF_SILENT = 0x0004;
-    private const ushort FOF_NOCONFIRMATION = 0x0010;
-    private const ushort FOF_ALLOWUNDO = 0x0040;
-    private const ushort FOF_NOERRORUI = 0x0400;
-    private const ushort FOF_WANTNUKEWARNING = 0x4000;
-
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-    private static extern int SHFileOperationW(ref SHFILEOPSTRUCT lpFileOp);
-
-    public static void MoveToRecycleBin(string path)
-    {
-        if (IsProtectedForDelete(path))
-            throw new InvalidOperationException($"红区或受保护容器路径，已拦截：{path}");
-        if (HasReparsePointInChain(path))
-            throw new InvalidOperationException($"路径或其祖先包含目录联接/符号链接，已拦截：{path}");
-        if (Directory.Exists(path))
-        {
-            var stats = MeasureDirectory(path, checkProtectedDescendants: true);
-            if (stats.JunctionCount > 0)
-                throw new InvalidOperationException($"内部包含 {stats.JunctionCount} 个目录联接，禁止直接回收：{path}");
-            if (stats.ProtectedDescendantCount > 0)
-                throw new InvalidOperationException($"内部包含受保护目录/白名单/敏感存储后代（{stats.FirstProtectedDescendant}），禁止整树回收：{path}");
-            if (stats.AccessDeniedCount > 0)
-                throw new InvalidOperationException($"内部存在 {stats.AccessDeniedCount} 处权限受限目录，禁止整树回收：{path}");
-            if (stats.IoErrorCount > 0)
-                throw new InvalidOperationException($"内部遍历发生 {stats.IoErrorCount} 处 I/O 读取错误，禁止整树回收：{path}");
-        }
-
-        // Pre-verify target volume Recycle Bin availability (prevent silent permanent-delete fallback on disabled volumes)
-        string? driveRoot = Path.GetPathRoot(Path.GetFullPath(path));
-        if (!string.IsNullOrEmpty(driveRoot))
-        {
-            var rbProbe = new SHQUERYRBINFO { cbSize = Marshal.SizeOf<SHQUERYRBINFO>() };
-            if (SHQueryRecycleBinW(driveRoot, ref rbProbe) != 0)
-                throw new IOException($"目标卷 ({driveRoot}) 回收站不可用，为防止永久删除已中止操作：{path}");
-        }
-
-        var op = new SHFILEOPSTRUCT
-        {
-            wFunc = FO_DELETE,
-            pFrom = path + "\0\0",
-            // FOF_WANTNUKEWARNING ensures Windows NEVER silently permanently deletes if target exceeds Recycle Bin quota!
-            fFlags = (ushort)(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING)
-        };
-        int code = SHFileOperationW(ref op);
-        if (code != 0 || op.fAnyOperationsAborted)
-            throw new IOException($"移入回收站失败或已中止 (code={code}, aborted={op.fAnyOperationsAborted}): {path}");
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -1863,13 +1725,21 @@ public static class SafetyGuard
         return false;
     }
 
-    public static CleanItemOutcome ExecuteCandidate(CleanCandidate item)
+    internal static bool RequiresLargeCleanupConfirmation(IEnumerable<CleanCandidate> candidates)
+    {
+        var direct = candidates.Where(c => c.ActionType is CleanActionType.SweepExpiredFiles or CleanActionType.OfflineSweepFilesKeepSkeleton);
+        return direct.Sum(c => c.SizeBytes) > 2L * 1024 * 1024 * 1024 || direct.Sum(c => c.FileCount) > 20_000;
+    }
+
+    public static CleanItemOutcome ExecuteCandidate(CleanCandidate item, Func<bool>? shouldAbort = null)
     {
         var outcome = new CleanItemOutcome
         {
             Title = item.Title,
             Path = item.Path,
-            Action = item.ActionType.ToString()
+            Action = item.ActionType.ToString(),
+            PlanId = item.ExecutionPlan?.PlanId ?? "",
+            ScanSkippedReasons = new Dictionary<string, int>(item.ScanSkippedReasons)
         };
 
         try
@@ -1938,271 +1808,86 @@ public static class SafetyGuard
                 }
             }
 
-            if (item.ActionType == CleanActionType.OfflineSweepFilesKeepSkeleton)
+            bool offline = item.ActionType == CleanActionType.OfflineSweepFilesKeepSkeleton;
+            if (offline && IsOfflineTargetProcessRunning(item, out var process))
+                throw new IOException($"目标程序仍在运行：{process}");
+
+            if (!CleanupExecutionPlan.TryValidate(item, out var planError))
+                throw new IOException(planError);
+            var plan = item.ExecutionPlan!;
+            bool direct = item.ActionType is CleanActionType.SweepExpiredFiles or CleanActionType.OfflineSweepFilesKeepSkeleton;
+            var processCheck = Stopwatch.StartNew();
+
+            foreach (var target in plan.Targets)
             {
-                // Re-verify process state LIVE before AND periodically during offline cache sweeping!
-                if (IsOfflineTargetProcessRunning(item, out var runDesc))
+                // Permanent removal reopens, checks and unlinks the frozen file on the same handle.
+                // Shell recycles by name, so its callback must validate the complete target again.
+                if (shouldAbort?.Invoke() == true)
+                    throw new OperationCanceledException("操作已取消。");
+                if (!CleanupExecutionPlan.TryValidate(item, out var reason))
+                    throw new IOException(reason);
+                if (offline && processCheck.ElapsedMilliseconds >= 400)
                 {
-                    outcome.Blocked = true;
-                    outcome.Message = $"已拦截：{runDesc} 仍在运行，请先正常退出";
-                    return outcome;
+                    if (IsOfflineTargetProcessRunning(item, out var running))
+                        throw new IOException($"目标程序在清理期间启动：{running}");
+                    processCheck.Restart();
                 }
-                var procWatch = Stopwatch.StartNew();
-                long lastProcCheckMs = 0;
-                bool restartedMidSweep = false;
-                Func<bool> abortIfRestarted = () =>
-                {
-                    long nowMs = procWatch.ElapsedMilliseconds;
-                    if (nowMs - lastProcCheckMs < 400) return false;
-                    lastProcCheckMs = nowMs;
-                    if (IsOfflineTargetProcessRunning(item, out _))
-                    {
-                        restartedMidSweep = true;
-                        return true;
-                    }
-                    return false;
-                };
-                var sw = SweepFiles(item.Path, item.MinAgeDays, doApply: true, pruneEmptySubdirs: false, shouldAbort: abortIfRestarted);
-                int errCnt = sw.Errors.Count + sw.IoErrorCount + sw.AccessDeniedCount;
-                bool hardFailed = !restartedMidSweep && sw.DeletedFiles == 0 && errCnt > 0;
-                outcome.Succeeded = !restartedMidSweep && !hardFailed;
-                outcome.Blocked = restartedMidSweep || hardFailed;
-                outcome.FreedBytes = sw.DeletedBytes;
-                outcome.CleanedFiles = sw.DeletedFiles;
-                outcome.SkippedLocked = sw.SkippedLocked;
-                outcome.SkippedJunctions = sw.SkippedJunctions;
-                outcome.ErrorCount = errCnt;
-                string errHint = errCnt > 0 ? $"（含 {errCnt} 处失败/受限）" : "";
-                outcome.Message = restartedMidSweep
-                    ? $"检测到应用重新启动，已立即中止剩余清理（此前已清 {sw.DeletedFiles} 文件 / {CleanCandidate.FormatBytes(sw.DeletedBytes)}）"
-                    : (hardFailed
-                        ? $"清理失败：未能删除目标文件（失败/受限 {errCnt} 处，占用 {sw.SkippedLocked}）"
-                        : $"已清理 {sw.DeletedFiles} 文件 ({CleanCandidate.FormatBytes(sw.DeletedBytes)})，保留目录骨架{errHint}");
-                return outcome;
-            }
+                if (IsProtectedForDelete(target.Path))
+                    throw new IOException("清理目标已受保护，请重新扫描。");
 
-            if (item.ActionType == CleanActionType.SweepExpiredFiles)
-            {
-                // Enforce hard minimum retention floors for SystemDrives caches independent of caller payload
-                int effectiveMinAge = item.MinAgeDays;
-                if (item.Zone == ZoneId.SystemDrives && TryNormalizePath(item.Path, out var sysNorm))
+                if (direct)
                 {
-                    if (sysNorm.EndsWith(@"\temp", StringComparison.OrdinalIgnoreCase) ||
-                        sysNorm.EndsWith(@"\crashdumps", StringComparison.OrdinalIgnoreCase))
-                        effectiveMinAge = Math.Max(effectiveMinAge, 3);
-                    else
-                        effectiveMinAge = Math.Max(effectiveMinAge, 7);
-                }
-                var sw = SweepFiles(item.Path, effectiveMinAge, doApply: true, pruneEmptySubdirs: item.PruneEmptySubdirs);
-                int errCnt = sw.Errors.Count + sw.IoErrorCount + sw.AccessDeniedCount;
-                bool hardFailed = sw.DeletedFiles == 0 && sw.EligibleFiles > 0 && errCnt > 0;
-                outcome.Succeeded = !hardFailed;
-                outcome.Blocked = hardFailed;
-                outcome.FreedBytes = sw.DeletedBytes;
-                outcome.CleanedFiles = sw.DeletedFiles;
-                outcome.SkippedLocked = sw.SkippedLocked;
-                outcome.SkippedJunctions = sw.SkippedJunctions;
-                outcome.ErrorCount = errCnt;
-                string errNote = errCnt > 0 ? $" / 失败受限 {errCnt}" : "";
-                outcome.Message = hardFailed
-                    ? $"清理失败：未能删除预期文件（占用 {sw.SkippedLocked} / 失败受限 {errCnt}）"
-                    : $"已清理 {sw.DeletedFiles} 文件 ({CleanCandidate.FormatBytes(sw.DeletedBytes)})，跳过占用 {sw.SkippedLocked} / 联接 {sw.SkippedJunctions}{errNote}";
-                return outcome;
-            }
-
-            if (item.ActionType == CleanActionType.RecycleExpiredChildren)
-            {
-                if (!Directory.Exists(item.Path) || HasReparsePointInChain(item.Path))
-                {
-                    outcome.Blocked = true;
-                    outcome.Message = "目标不存在或路径含目录联接";
-                    return outcome;
-                }
-                var cutoffUtc = item.MinAgeDays <= 0 ? DateTime.MaxValue : DateTime.UtcNow.AddDays(-item.MinAgeDays);
-                long recycled = 0;
-                long count = 0;
-                long locked = 0;
-                long juncs = 0;
-                int errCnt = 0;
-
-                var di = new DirectoryInfo(item.Path);
-                foreach (var entry in di.EnumerateFileSystemInfos())
-                {
-                    try
+                    if (target.IsDirectory) throw new InvalidDataException("永久清理清单仅允许普通文件。");
+                    if (!SafeFileHandleOps.TryDeleteValidated(target.AuthorizedRoot, target.Snapshot, plan.CutoffUtc, out reason))
                     {
-                        if (IsReparsePoint(entry)) { juncs++; continue; }
-                        if (IsProtectedForDelete(entry.FullName)) continue;
-
-                        if (entry is FileInfo fi)
-                        {
-                            if (item.MinAgeDays > 0 && fi.LastWriteTimeUtc > cutoffUtc) continue;
-                            if (IsFileLocked(fi.FullName)) { locked++; continue; }
-                            long len = fi.Length;
-                            MoveToRecycleBin(fi.FullName);
-                            recycled += len;
-                            count++;
-                        }
-                        else if (entry is DirectoryInfo sub)
-                        {
-                            var st = MeasureDirectory(sub.FullName, checkProtectedDescendants: true);
-                            if (st.JunctionCount > 0) { juncs += st.JunctionCount; continue; }
-                            if (st.ProtectedDescendantCount > 0) continue;
-                            if (st.AccessDeniedCount > 0 || st.IoErrorCount > 0) { errCnt++; continue; }
-                            if (item.MinAgeDays > 0 && st.NewestWriteUtc > cutoffUtc) continue;
-                            MoveToRecycleBin(sub.FullName);
-                            recycled += st.TotalBytes;
-                            count += Math.Max(1, st.FileCount);
-                        }
+                        outcome.SkippedReasons[reason] = outcome.SkippedReasons.GetValueOrDefault(reason) + 1;
+                        continue;
                     }
-                    catch
-                    {
-                        locked++;
-                        errCnt++;
-                    }
-                }
-                bool failedAll = count == 0 && errCnt > 0;
-                outcome.Succeeded = !failedAll;
-                outcome.Blocked = failedAll;
-                outcome.FreedBytes = 0; // Same-volume Recycle Bin move does not free disk space until emptied
-                outcome.RecycledBytes = recycled;
-                outcome.CleanedFiles = count;
-                outcome.SkippedLocked = locked;
-                outcome.SkippedJunctions = juncs;
-                outcome.ErrorCount = errCnt;
-                outcome.Message = $"已将 {count} 项 ({CleanCandidate.FormatBytes(recycled)}) 移入回收站（清空回收站后释放），跳过占用 {locked} / 联接 {juncs}";
-                return outcome;
-            }
-
-            if (item.ActionType == CleanActionType.RecycleBatchDirectories)
-            {
-                var activeCutoffUtc = DateTime.UtcNow.AddHours(-HardActiveFloorHours);
-                long recycled = 0;
-                long dirDone = 0;
-                long skipped = 0;
-                long juncs = 0;
-                int errCnt = 0;
-
-                foreach (var dirPath in item.BatchPaths)
-                {
-                    try
-                    {
-                        // Independent executor-side allowlist verification (allowed workspace root + scratch dir name!)
-                        if (!IsValidWorkspaceBatchMember(dirPath)) { skipped++; continue; }
-                        if (!Directory.Exists(dirPath)) continue;
-                        if (IsProtectedForDelete(dirPath) || HasReparsePointInChain(dirPath)) { skipped++; continue; }
-                        var st = MeasureDirectory(dirPath, checkProtectedDescendants: true);
-                        if (st.JunctionCount > 0) { juncs += st.JunctionCount; skipped++; continue; }
-                        if (st.ProtectedDescendantCount > 0 || st.AccessDeniedCount > 0 || st.IoErrorCount > 0) { skipped++; continue; }
-                        if (st.NewestWriteUtc > activeCutoffUtc) { skipped++; continue; }
-                        MoveToRecycleBin(dirPath);
-                        recycled += st.TotalBytes;
-                        dirDone++;
-                    }
-                    catch
-                    {
-                        skipped++;
-                        errCnt++;
-                    }
-                }
-                bool failedAll = dirDone == 0 && errCnt > 0;
-                outcome.Succeeded = !failedAll;
-                outcome.Blocked = failedAll;
-                outcome.FreedBytes = 0;
-                outcome.RecycledBytes = recycled;
-                outcome.CleanedFiles = dirDone;
-                outcome.SkippedLocked = skipped;
-                outcome.SkippedJunctions = juncs;
-                outcome.ErrorCount = errCnt;
-                outcome.Message = $"已将 {dirDone} 个临时目录 ({CleanCandidate.FormatBytes(recycled)}) 移入回收站（清空回收站后释放），跳过 {skipped}";
-                return outcome;
-            }
-
-            if (item.ActionType == CleanActionType.RecycleDirectoryOrFile)
-            {
-                if (IsProtectedForDelete(item.Path))
-                {
-                    outcome.Blocked = true;
-                    outcome.Message = "红区或受保护容器路径，已拦截";
-                    return outcome;
-                }
-                if (HasReparsePointInChain(item.Path))
-                {
-                    outcome.Blocked = true;
-                    outcome.Message = "路径或其祖先含目录联接，已拦截";
-                    return outcome;
-                }
-                var activeCutoffUtc = DateTime.UtcNow.AddHours(-HardActiveFloorHours);
-                long sz = 0;
-                long files = 1;
-                if (Directory.Exists(item.Path))
-                {
-                    var st = MeasureDirectory(item.Path, checkProtectedDescendants: true);
-                    if (st.JunctionCount > 0)
-                    {
-                        outcome.Blocked = true;
-                        outcome.SkippedJunctions = st.JunctionCount;
-                        outcome.Message = $"内部含 {st.JunctionCount} 个目录联接，已拦截";
-                        return outcome;
-                    }
-                    if (st.ProtectedDescendantCount > 0)
-                    {
-                        outcome.Blocked = true;
-                        outcome.Message = $"内部含受保护目录/白名单/ComfyUI 或敏感存储后代（{st.FirstProtectedDescendant}），已拦截";
-                        return outcome;
-                    }
-                    if (st.AccessDeniedCount > 0 || st.IoErrorCount > 0)
-                    {
-                        outcome.Blocked = true;
-                        outcome.Message = $"内部存在权限受限({st.AccessDeniedCount})或 I/O 错误({st.IoErrorCount})，禁止整树回收";
-                        return outcome;
-                    }
-                    if (item.EnforceActive72hFloor && st.NewestWriteUtc > activeCutoffUtc)
-                    {
-                        outcome.Blocked = true;
-                        outcome.Message = "72 小时内有修改活动，已拦截";
-                        return outcome;
-                    }
-                    sz = st.TotalBytes;
-                    files = st.FileCount;
-                }
-                else if (File.Exists(item.Path))
-                {
-                    var fi = new FileInfo(item.Path);
-                    if (item.EnforceActive72hFloor && fi.LastWriteTimeUtc > activeCutoffUtc)
-                    {
-                        outcome.Blocked = true;
-                        outcome.Message = "72 小时内有修改活动，已拦截";
-                        return outcome;
-                    }
-                    if (IsFileLocked(fi.FullName))
-                    {
-                        outcome.Blocked = true;
-                        outcome.SkippedLocked = 1;
-                        outcome.Message = "文件被占用，已跳过";
-                        return outcome;
-                    }
-                    sz = fi.Length;
+                    outcome.FreedBytes += target.Bytes;
                 }
                 else
                 {
-                    outcome.Blocked = true;
-                    outcome.Message = "路径已不存在";
-                    return outcome;
+                    if (item.ActionType == CleanActionType.RecycleBatchDirectories && !IsValidWorkspaceBatchMember(target.Path))
+                        throw new IOException("工作区授权已变化。");
+                    if (!plan.TryValidateTarget(target, out var groupReason)) throw new IOException(groupReason);
+                    var members = target.IsDirectory
+                        ? target.Children.Where(m => !m.IsDirectory) : new[] { target.Snapshot };
+                    foreach (var member in members)
+                    {
+                        if (shouldAbort?.Invoke() == true) throw new OperationCanceledException("操作已取消。");
+                        void ValidateForRecycle()
+                        {
+                            if (!IsAuthorizedExecutionTarget(item, out var why) ||
+                                !plan.TryValidateRecycleFile(target, member, out why))
+                                throw new IOException(why);
+                        }
+                        SafeRecycleBin.Move(member.FullPath, ValidateForRecycle);
+                        outcome.RecycledBytes += member.Length;
+                        RecordProcessed(member.FullPath);
+                    }
+                    continue;
                 }
+                RecordProcessed(target.Path);
 
-                MoveToRecycleBin(item.Path);
-                outcome.Succeeded = true;
-                outcome.FreedBytes = 0; // Moved to same-volume Recycle Bin; disk space is reclaimed only upon emptying Recycle Bin
-                outcome.RecycledBytes = sz;
-                outcome.CleanedFiles = files;
-                outcome.Message = $"已移入 Windows 回收站 ({CleanCandidate.FormatBytes(sz)}，清空回收站后释放磁盘空间)";
-                return outcome;
+                void RecordProcessed(string path)
+                {
+                    outcome.CleanedFiles++;
+                    if (outcome.ProcessedSample.Count < 20)
+                        outcome.ProcessedSample.Add(Path.GetRelativePath(target.AuthorizedRoot, path));
+                }
             }
+            outcome.ErrorCount = outcome.SkippedReasons.Values.Sum();
+            outcome.Succeeded = outcome.ErrorCount == 0;
+            outcome.Blocked = outcome.ErrorCount > 0;
+            outcome.Message = $"实际处理 {outcome.CleanedFiles} 个文件，直接释放 {CleanCandidate.FormatBytes(outcome.FreedBytes)}，"
+                + $"移入回收站 {CleanCandidate.FormatBytes(outcome.RecycledBytes)}，跳过 {outcome.ErrorCount}。";
         }
         catch (Exception ex)
         {
             outcome.Blocked = true;
-            outcome.Message = $"已安全中止：{ex.Message}";
+            outcome.ErrorCount++;
+            outcome.SkippedReasons[ex.Message] = outcome.SkippedReasons.GetValueOrDefault(ex.Message) + 1;
+            outcome.Message = $"已中止，已处理 {outcome.CleanedFiles} 个文件：{ex.Message}";
         }
         return outcome;
     }
@@ -2210,19 +1895,21 @@ public static class SafetyGuard
     public static string WriteAuditLog(CleanRunAudit audit)
     {
         Directory.CreateDirectory(LogsDir);
-        string name = $"clean-{audit.Zone.ToLowerInvariant()}-{DateTime.Now:yyyyMMdd-HHmmss}.json";
+        string name = $"clean-{audit.Zone.ToLowerInvariant()}-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.json";
         string path = Path.Combine(LogsDir, name);
         var opts = new JsonSerializerOptions { WriteIndented = true };
         File.WriteAllText(path, JsonSerializer.Serialize(audit, opts), new UTF8Encoding(false));
 
         try
         {
-            var old = new DirectoryInfo(LogsDir).GetFiles("*.json")
+            var old = new DirectoryInfo(LogsDir).GetFiles("clean-*.json")
+                .Where(f => System.Text.RegularExpressions.Regex.IsMatch(f.Name, @"^clean-[a-z]+-\d{8}-\d{6}(?:-[0-9a-f]{32})?\.json$") && !IsReparsePoint(f))
                 .OrderByDescending(f => f.LastWriteTimeUtc)
                 .Skip(40);
             foreach (var f in old)
             {
-                try { f.Delete(); } catch { }
+                if (SafeFileHandleOps.TryCapture(LogsDir, f.FullName, out var oldLog, out _))
+                    SafeFileHandleOps.TryDelete(LogsDir, oldLog!, DateTime.UtcNow, out _);
             }
         }
         catch { }
@@ -2257,6 +1944,25 @@ public static class SafetyGuard
         {
             lines.Add($"[{(cond ? "PASS" : "FAIL")}] {name}");
             if (!cond) allPass = false;
+        }
+
+        static void AgeFixture(string path, DateTime utc)
+        {
+            File.SetCreationTimeUtc(path, utc);
+            File.SetLastWriteTimeUtc(path, utc);
+        }
+
+        // Exercise the same scan-plan and authorized executor used by the desktop entry point.
+        static CleanCandidate FreezeFixtureSweep(string tempRoot, int days)
+        {
+            var settings = SettingsStore.Load();
+            settings.CustomCodexCacheRoot = Path.GetDirectoryName(tempRoot)!;
+            SettingsStore.Save(settings);
+            var candidate = new CleanCandidate { Zone = ZoneId.GptCodex, Tier = CleanTier.SafeOnline,
+                Path = tempRoot, ActionType = CleanActionType.SweepExpiredFiles, MinAgeDays = days, CanSelect = true };
+            if (!CleanupExecutionPlan.TryFreeze(candidate, settings, DateTime.UtcNow, default, out var reason))
+                throw new IOException(reason);
+            return candidate;
         }
 
         // Capture real user settings stamp BEFORE entering isolated test scope so we can prove ZERO touch!
@@ -2382,10 +2088,12 @@ public static class SafetyGuard
             File.WriteAllText(oldFile, "old");
             File.WriteAllText(newFile, "new");
             File.WriteAllText(lockedFile, "locked");
-            File.SetLastWriteTimeUtc(oldFile, DateTime.UtcNow.AddDays(-10));
+            AgeFixture(oldFile, DateTime.UtcNow.AddDays(-10));
             File.SetLastWriteTimeUtc(newFile, DateTime.UtcNow.AddHours(-2));
-            File.SetLastWriteTimeUtc(lockedFile, DateTime.UtcNow.AddDays(-10));
+            AgeFixture(lockedFile, DateTime.UtcNow.AddDays(-10));
 
+            var fixturePlan = FreezeFixtureSweep(tempDir, 3);
+            var fixturePreview = PreviewSweepFiles(tempDir, 3);
             using (var lockStream = File.Open(lockedFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
                 Assert("reparse_chain_detects_intermediate_junction", HasReparsePointInChain(Path.Combine(juncPath, "keep.txt")));
@@ -2394,13 +2102,30 @@ public static class SafetyGuard
                 var juncEntry = mapEntries.FirstOrDefault(e => e.Name.Equals("junc_sentinel", StringComparison.OrdinalIgnoreCase));
                 Assert("space_map_skips_junction", juncEntry != null && juncEntry.IsReparsePoint && juncEntry.SizeBytes == 0);
 
-                var sw = SweepFiles(tempDir, minAgeDays: 3, doApply: true, pruneEmptySubdirs: true);
-                Assert("fixture_old_deleted", !File.Exists(oldFile) && sw.DeletedFiles == 1);
-                Assert("fixture_recent_preserved", File.Exists(newFile) && sw.SkippedRecent == 1);
-                Assert("fixture_locked_preserved", File.Exists(lockedFile) && sw.SkippedLocked == 1);
-                Assert("fixture_junction_and_sentinel_intact", Directory.Exists(juncPath) && File.Exists(sentinelFile) && sw.SkippedJunctions >= 1);
+                var sw = ExecuteCandidate(fixturePlan);
+                Assert("fixture_old_deleted", !File.Exists(oldFile) && sw.CleanedFiles == 1);
+                Assert("fixture_recent_preserved", File.Exists(newFile) && fixturePreview.SkippedRecent == 1);
+                Assert("fixture_locked_preserved", File.Exists(lockedFile) && sw.SkippedReasons.Values.Sum() == 1);
+                Assert("fixture_junction_and_sentinel_intact", Directory.Exists(juncPath) && File.Exists(sentinelFile) && fixturePreview.SkippedJunctions >= 1);
             }
 
+            SettingsValidationChecks.Run(sandbox, Assert);
+            SafeFileHandleOpsChecks.Run(sandbox, Assert);
+            CleanupPlanChecks.Run(sandbox, Assert);
+            AutomationCleanupRunner.CheckLegacyScopes(sandbox, Assert);
+            var receipt = new RecycleProgressSink(Path.Combine(sandbox, "receipt.tmp"), () => { });
+            Assert("v35_shell_rejects_permanent_operation", receipt.PreDeleteItem(0, null!) == SafeRecycleBin.Abort);
+            Assert("v35_shell_requires_recycled_item", receipt.PostDeleteItem(0x80, null!, 0, IntPtr.Zero) == SafeRecycleBin.Abort &&
+                !SafeRecycleBin.HasReceipt(0, false) &&
+                SafeRecycleBin.HasReceipt(0, true) && !SafeRecycleBin.HasReceipt(-1, true));
+            bool ranOnSta = false;
+            Task.Run(() => SafeRecycleBin.RunSta(() => ranOnSta = Thread.CurrentThread.GetApartmentState() == ApartmentState.STA))
+                .GetAwaiter().GetResult();
+            Assert("v35_shell_marshals_to_sta", ranOnSta);
+            var budget = new CleanCandidate { ActionType = CleanActionType.SweepExpiredFiles, SizeBytes = 2L << 30, FileCount = 20_000 };
+            bool atLimit = !RequiresLargeCleanupConfirmation(new[] {budget});
+            budget.FileCount++;
+            Assert("v35_large_cleanup_requires_confirmation", atLimit && RequiresLargeCleanupConfirmation(new[] { budget }));
             // 5. P0/P1 regression assertions (portable)
             string uvParent = Path.Combine(LocalApp, "uv");
             Assert("p0_container_ancestor_delete_blocked", IsProtectedForDelete(uvParent));
@@ -2442,8 +2167,16 @@ public static class SafetyGuard
                     BatchPaths = new List<string> { Path.Combine(syntheticWs, @"nonexistent\_tmp") },
                     CanSelect = true
                 };
-                var batchOut = ExecuteCandidate(mockBatch);
-                Assert("batch_not_blocked_by_sibling_whitelist", !batchOut.Blocked && batchOut.Succeeded);
+                var batchMember = Directory.CreateDirectory(mockBatch.BatchPaths[0]);
+                string memberFile = Path.Combine(batchMember.FullName, "build.tmp");
+                File.WriteAllText(memberFile, "fixture");
+                var former = DateTime.UtcNow.AddDays(-20);
+                AgeFixture(memberFile, former);
+                Directory.SetCreationTimeUtc(batchMember.FullName, former);
+                Directory.SetLastWriteTimeUtc(batchMember.FullName, former);
+                Assert("batch_not_blocked_by_sibling_whitelist",
+                    CleanupExecutionPlan.TryFreeze(mockBatch, SettingsStore.Load(), DateTime.UtcNow, default, out _) &&
+                    CleanupExecutionPlan.TryValidate(mockBatch, out _) && mockBatch.ExecutionPlan!.Targets.Count == 1);
             }
             finally
             {
@@ -2613,19 +2346,18 @@ public static class SafetyGuard
                     ValidateCustomRootPath(unauthDir, out _));
 
                 // 7C. SweepFiles shouldAbort callback stops remaining deletions mid-sweep
-                string abortDir = Path.Combine(sandbox, "abort_sweep");
+                string abortDir = Path.Combine(sandbox, "abort_sweep", "temp");
                 Directory.CreateDirectory(abortDir);
                 string ab1 = Path.Combine(abortDir, "a.tmp");
                 string ab2 = Path.Combine(abortDir, "b.tmp");
                 File.WriteAllText(ab1, "1");
                 File.WriteAllText(ab2, "2");
-                File.SetLastWriteTimeUtc(ab1, DateTime.UtcNow.AddDays(-20));
-                File.SetLastWriteTimeUtc(ab2, DateTime.UtcNow.AddDays(-20));
+                AgeFixture(ab1, DateTime.UtcNow.AddDays(-20));
+                AgeFixture(ab2, DateTime.UtcNow.AddDays(-20));
                 int abortCalls = 0;
-                var abSw = SweepFiles(abortDir, minAgeDays: 1, doApply: true, pruneEmptySubdirs: false,
-                    shouldAbort: () => ++abortCalls >= 4); // allows initial entry + 1 file, then aborts before 2nd file
+                var abSw = ExecuteCandidate(FreezeFixtureSweep(abortDir, 1), () => ++abortCalls == 2);
                 Assert("p1_sweep_abort_callback_stops_remaining_deletes",
-                    abSw.AbortedByCallback && abSw.DeletedFiles <= 1 && (File.Exists(ab1) || File.Exists(ab2)));
+                    abSw.Blocked && abSw.CleanedFiles == 1 && (File.Exists(ab1) || File.Exists(ab2)));
 
                 // 7D. Claude scanner ancestor-chain junction guard produces explicit 0B diagnostic skip instead of traversing
                 var ancestorJuncRep = ZoneScanner.ScanClaudeDirectory(claudeJunc, new ZoneProcessInfo { Zone = ZoneId.ClaudeCode });
@@ -2749,42 +2481,32 @@ public static class SafetyGuard
                 }
                 """, new UTF8Encoding(false));
 
-                // Valid read-only pack pointing into this isolated sandbox under %LOCALAPPDATA%\Temp\...
-                string sandboxRelFromLocalApp = Path.GetRelativePath(LocalApp, vhdxRoot);
-                if (!sandboxRelFromLocalApp.StartsWith("..", StringComparison.Ordinal))
+                // The isolated profile supplies a local-app-data anchor even when TEMP is on another drive.
+                string sandboxRelFromLocalApp = Path.GetRelativePath(sandbox, vhdxRoot);
+                string escapedRel = sandboxRelFromLocalApp.Replace("\\", "\\\\");
+                File.WriteAllText(Path.Combine(packDir, "good-radar.json"), $$"""
                 {
-                    string escapedRel = sandboxRelFromLocalApp.Replace("\\", "\\\\");
-                    File.WriteAllText(Path.Combine(packDir, "good-radar.json"), $$"""
-                    {
-                      "schemaVersion": "1.0",
-                      "packId": "test-radar",
-                      "name": "Test Radar",
-                      "mode": "read-only",
-                      "entries": [
-                        { "id": "ok1", "title": "Isolated Radar Dir", "pathTemplate": "%LOCALAPPDATA%\\{{escapedRel}}", "hint": "test" },
-                        { "id": "bad1", "title": "Escape", "pathTemplate": "%USERPROFILE%\\..\\Windows" }
-                      ]
-                    }
-                    """, new UTF8Encoding(false));
+                  "schemaVersion": "1.0",
+                  "packId": "test-radar",
+                  "name": "Test Radar",
+                  "mode": "read-only",
+                  "entries": [
+                    { "id": "ok1", "title": "Isolated Radar Dir", "pathTemplate": "%LOCALAPPDATA%\\{{escapedRel}}", "hint": "test" },
+                    { "id": "bad1", "title": "Escape", "pathTemplate": "%USERPROFILE%\\..\\Windows" }
+                  ]
+                }
+                """, new UTF8Encoding(false));
 
-                    var loadedEntries = DiagnosticPackLoader.LoadValidEntriesFromDirectory(packDir, out var packRejects);
-                    var scannedPackCands = DiagnosticPackLoader.ScanPacksInDirectories(new[] { packDir }, out _);
-                    Assert("v32_pack_rejects_delete_mode_and_loads_valid_readonly",
-                        loadedEntries.Count == 1 &&
-                        packRejects.Count >= 2 &&
-                        scannedPackCands.Count == 1 &&
-                        scannedPackCands[0].IsReadOnlyDiagnostic &&
-                        !scannedPackCands[0].CanSelect &&
-                        scannedPackCands[0].ActionType == CleanActionType.None &&
-                        scannedPackCands[0].SizeBytes >= 16384);
-                }
-                else
-                {
-                    // Fallback if %TEMP% is relocated outside %LOCALAPPDATA%: still verify bad-delete pack rejected
-                    var loadedEntries = DiagnosticPackLoader.LoadValidEntriesFromDirectory(packDir, out var packRejects);
-                    Assert("v32_pack_rejects_delete_mode_and_loads_valid_readonly",
-                        loadedEntries.Count == 0 && packRejects.Count >= 1);
-                }
+                var loadedEntries = DiagnosticPackLoader.LoadValidEntriesFromDirectory(packDir, out var packRejects);
+                var scannedPackCands = DiagnosticPackLoader.ScanPacksInDirectories(new[] { packDir }, out _);
+                Assert("v32_pack_rejects_delete_mode_and_loads_valid_readonly",
+                    loadedEntries.Count == 1 &&
+                    packRejects.Count >= 2 &&
+                    scannedPackCands.Count == 1 &&
+                    scannedPackCands[0].IsReadOnlyDiagnostic &&
+                    !scannedPackCands[0].CanSelect &&
+                    scannedPackCands[0].ActionType == CleanActionType.None &&
+                    scannedPackCands[0].SizeBytes >= 16384);
 
                 // 8D. i18n dictionary parity & v3.2 settings normalization
                 Assert("v32_i18n_loc_zh_en_parity", Loc.VerifyParity());
@@ -3160,7 +2882,8 @@ public static class SafetyGuard
                     File.WriteAllBytes(freshUpdater, new byte[4096]);
                     File.SetLastWriteTimeUtc(mixedOld, DateTime.UtcNow.AddDays(-30));
                     File.SetLastWriteTimeUtc(mixedNew, DateTime.UtcNow.AddHours(-2));
-                    File.SetLastWriteTimeUtc(oldGroupFile, DateTime.UtcNow.AddDays(-30));
+                    AgeFixture(oldGroupFile, DateTime.UtcNow.AddDays(-30));
+                    Directory.SetCreationTimeUtc(oldSub, DateTime.UtcNow.AddDays(-30));
                     Directory.SetLastWriteTimeUtc(oldSub, DateTime.UtcNow.AddDays(-30));
                     File.SetLastWriteTimeUtc(freshUpdater, DateTime.UtcNow.AddHours(-2));
                     var alignedPreview = MeasureRecycleExpiredChildrenPreview(previewTestRoot, minAgeDays: 14);
@@ -3168,20 +2891,21 @@ public static class SafetyGuard
                         alignedPreview.EligibleBytes == 8192 && alignedPreview.EligibleFiles == 1 && alignedPreview.SkippedRecent >= 2);
 
                     // 6. Fine-grained child whitelist protects ONLY the whitelisted file without locking the whole cache container!
-                    string fineCacheDir = Path.Combine(sandbox, "fine_cache");
+                    string fineCacheDir = Path.Combine(sandbox, "fine_cache", "temp");
                     Directory.CreateDirectory(fineCacheDir);
                     string keepChild = Path.Combine(fineCacheDir, "keep_me.dat");
                     string sweepChild = Path.Combine(fineCacheDir, "expired.dat");
                     File.WriteAllBytes(keepChild, new byte[1024]);
                     File.WriteAllBytes(sweepChild, new byte[2048]);
-                    File.SetLastWriteTimeUtc(keepChild, DateTime.UtcNow.AddDays(-20));
-                    File.SetLastWriteTimeUtc(sweepChild, DateTime.UtcNow.AddDays(-20));
+                    AgeFixture(keepChild, DateTime.UtcNow.AddDays(-20));
+                    AgeFixture(sweepChild, DateTime.UtcNow.AddDays(-20));
                     SettingsStore.AddWhitelist(keepChild);
                     bool containerNotLocked = !SettingsStore.IsWhitelisted(fineCacheDir, protectAncestors: false);
-                    var fineSw = SweepFiles(fineCacheDir, minAgeDays: 3, doApply: true, pruneEmptySubdirs: false);
+                    var finePlan = FreezeFixtureSweep(fineCacheDir, 3);
+                    var fineSw = ExecuteCandidate(finePlan);
                     Assert("v341_child_whitelist_does_not_lock_parent_cache_container",
                         containerNotLocked && File.Exists(keepChild) && !File.Exists(sweepChild) &&
-                        fineSw.DeletedFiles == 1 && fineSw.SkippedProtected >= 1);
+                        fineSw.CleanedFiles == 1 && finePlan.ExecutionPlan!.Targets.Count == 1);
 
                     // 7. SpaceMapInspectResult honestly flags missing folders and NTFS junctions as Inaccessible (never 0 B / 0 items lie)
                     var smMissing = InspectTopEntriesDetailed(Path.Combine(sandbox, "does_not_exist_xyz"));

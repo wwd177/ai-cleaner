@@ -44,6 +44,10 @@ public enum CleanActionType
 
 public sealed class CleanCandidate : INotifyPropertyChanged
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal CleanupExecutionPlan? ExecutionPlan { get; set; }
+    public IReadOnlyDictionary<string, int> ScanSkippedReasons { get; internal set; } =
+        System.Collections.ObjectModel.ReadOnlyDictionary<string, int>.Empty;
     private bool _isSelected;
     private bool _canSelect;
     private string _reason = "";
@@ -51,7 +55,7 @@ public sealed class CleanCandidate : INotifyPropertyChanged
 
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public ZoneId Zone { get; set; }
-    public CleanTier Tier { get; set; }
+    public CleanTier Tier { get; set; } = CleanTier.ProtectedSkipped;
     public CleanActionType ActionType { get; set; }
     public string Title { get; set; } = "";
     public string Category { get; set; } = "";
@@ -411,6 +415,10 @@ public sealed class ZoneScanReport
 
 public sealed class CleanItemOutcome
 {
+    public string? PlanId { get; set; }
+    public Dictionary<string, int> SkippedReasons { get; set; } = new();
+    public Dictionary<string, int> ScanSkippedReasons { get; set; } = new();
+    public List<string> ProcessedSample { get; set; } = new();
     public string Title { get; set; } = "";
     public string Path { get; set; } = "";
     public string Action { get; set; } = "";

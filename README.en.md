@@ -1,4 +1,4 @@
-# AI Cleaner for Windows v3.4.1
+# AI Cleaner for Windows v3.5.0
 
 [简体中文](./README.md) | English
 
@@ -12,26 +12,24 @@ A native `.NET 10 + WPF` **Dual-Theme Liquid Glass (Glacier Light × Midnight Au
 
 ---
 
-## What's New in v3.4 — System C: & Multi-Drive Smart Audit (8 Zones)
+## How cleanup works in v3.5.0
 
-- **New 8th Zone: System C: & All Drives (`system-drives`)**: Inspired by `Winapp2`, `BleachBit`, `Roomy`, `Kondo`, and `dev-cleaner` safety principles, clearly distinguishing **Safe to Clean**, **Manual Recycle**, and **High-Risk Caution Alerts**:
-  - **Green Safe Online**: Hardcoded trusted user-space caches only (`LocalAppData\Temp`, `CrashDumps`, `WER`, `D3DSCache`, NVIDIA/AMD/Intel GPU shader caches) with hard minimum retention floors and full junction checks — **never trusts redirected `%TEMP%` environment variables**.
-  - **Yellow Manual Recycle Bin**: Shallow detection of old `.msi`/`.msix`/`.appx` installers and explicitly flagged large `.exe`/`.iso` files in real `Downloads` (never auto-recommended), plus cross-drive marker-gated build outputs (`node_modules`, `.next`, `target`, `obj` with `project.assets.json` — `bin` excluded) inside authorized workspaces; enforces `FOF_WANTNUKEWARNING` to prevent silent permanent-delete fallback.
-  - **Orange-Red Caution Alerts (0 Auto-Deletes)**: Live low-space drive alerts, O(1) Win32 metadata probes for `hiberfil.sys` / `pagefile.sys` / `swapfile.sys`, and explicit OS caution items for `WinSxS`, `Windows\Installer`, `ProgramData\Package Cache`, `Windows.old`, `SoftwareDistribution\Download`, and `DeliveryOptimization` with one-click copy of official safe commands.
-- **Interactive All-Drives Sidebar Health Panel**: Lists every local fixed drive (`C:`, `D:`, `E:`, `F:`...) with color-coded health bars — **click any drive row to open its read-only Squarified Treemap immediately**.
-- **v3.4.1 Security Hardening**: Promotes `.gemini\antigravity\scratch` to a permanent hard-protected redline (never auto-deletes user projects/Git repos); fail-closed lock on corrupted `settings.json`; strict schema check blocks importing scan reports as settings backups; GUI single-instance + cross-process atomic partial saves; scrollable zero-truncation bilingual confirmation dialogs; separates permanent freed vs Recycle Bin monotonic totals; whole-directory recycle audits protected descendants & ComfyUI projects; PowerShell scripts enforce GUI whitelist & fail-closed guards; **104 sandbox-isolated built-in self-tests** (zero touch to real user settings or caches).
+- **The scan defines the file list.** Each plan records file identities, sizes, creation times and modification times. It expires after 15 minutes. Files added after the scan stay in place. Rescan after a policy change or expiry. A candidate becomes read-only if its manifest exceeds 5,000 entries or the scanner reaches its traversal limit.
+- **Cache cleanup can permanently delete files.** After confirmation, the engine checks each file by handle on supported local fixed NTFS volumes. It skips hard-linked files, cloud placeholders, reparse points and entries whose identity it cannot verify. The desktop app asks for a second confirmation when planned permanent deletions exceed 2 GiB or 20,000 files.
+- **Recycling works file by file.** Workspace, backup and temporary directory structures stay in place while Windows recycles the confirmed files individually. Protected Git repositories, credentials, databases, ComfyUI assets and Electron authentication data block recycling of the affected target. If Windows declines recycling or cannot confirm the result, that candidate stops. Earlier files may already be in the Recycle Bin. They remain restorable while the bin retains them.
+- **Read the audit log for the outcome.** History tracks directly deleted bytes separately from confirmed recycled bytes. Recycled files continue to use disk space. Audit entries include the plan ID, separate scan and execution skip counts, and a bounded sample of processed paths. The PowerShell tools and weekly task call the same C# engine.
 
 ---
 
 ## Supported Zones & Safety Matrix
 
-| Zone (`slug`) | Cleanable Targets | Read-Only Radar & Engine Redlines (Never Touched) |
+| Zone (`slug`) | Cleanable Targets | Read-Only Diagnostics and Protected Data |
 | :--- | :--- | :--- |
 | **Antigravity** (`antigravity`) | Updater leftovers, runtime caches, crash/client logs, stale brain artifacts, offline Electron/partition caches | `.gemini\antigravity\conversations`, `.gemini\antigravity\scratch` (default user projects & Git repos), `.gemini\config`, `.env`, auth storage, recent 72h sessions |
 | **GPT / Codex** (`gpt-codex`) | Custom Codex cache root, validated workspace scratch & stale heavy dirs (Recycle Bin), weekly scheduled task | `%USERPROFILE%\.codex` & SQLite (O(1) telemetry only), MSIX package, `.codex` junctions, `runtimes` |
 | **DeepSeek Harness** (`deepseek-harness`) | Updater leftovers, `.dsh\cache`, legacy backups, >14d attachments (Recycle Bin), offline caches | `.dsh\profiles`, `dsh-runtimes`, `skills` junctions, `sessions`, `.credentials.yaml`, auth storage |
 | **Claude Code** (`claude-code`) | **None (Strict Read-Only, 0 deletable)** | `%USERPROFILE%\.claude` & `.claude.json` (`file-history`, `shell-snapshots`, `projects`, credentials) |
-| **AI Toolchains** (`ai-toolchains`) | Expired `uv` / `pip` / `npm` download caches only (skipping NTFS junctions) | **Read-Only Radar**: `pnpm\store`, `ms-playwright`, `puppeteer`, `huggingface`, `modelscope`, `ollama`, `lm-studio` |
+| **AI Toolchains** (`ai-toolchains`) | Expired `uv`, `pip`, `npm` and NuGet HTTP downloads, plus Go build caches | **Read-Only Radar**: `pnpm\store`, `ms-playwright`, `puppeteer`, `huggingface`, `modelscope`, `ollama`, `lm-studio` |
 | **AI IDEs** (`ai-ides`) | Top-level offline Electron caches for Cursor / Windsurf / Trae (per-IDE process locked) | `User`, `state.vscdb`, `workspaceStorage`, extensions, `CachedExtensionVSIXs`, `.cursor`/`.codeium`/`.trae`, auth |
 | **Local AI / VHDX** (`local-ai-ecosystem`) | **None (Strict Read-Only, 0 deletable)** | WSL2 / Docker `ext4.vhdx`, Cline / Roo Code / Continue, ComfyUI, controlled read-only community `packs/` |
 | **C: & All Drives** (`system-drives`) | Hardcoded user-mode caches (`Temp`, `CrashDumps`, `WER`, `D3DSCache`, GPU shaders), Downloads installers & authorized marker-gated build outputs (excludes `bin`) | **Caution Alerts (0 Auto-Deletes)**: `WinSxS`, `Windows\Installer`, `ProgramData\Package Cache`, `Windows.old`, `hiberfil.sys`, `pagefile.sys`, `swapfile.sys`, redirected `%TEMP%` & unconfigured drives |

@@ -1421,7 +1421,7 @@ public partial class MainWindow : Window
         }
         UpdateCleanButtonState();
         TxtStatusLine.Text = cnt > 0
-            ? (Loc.IsEnglish ? $"Selected {cnt} high-confidence recommended item(s)." : $"已勾选当前视图中 {cnt} 项高置信推荐清理项（大目录均走 Windows 回收站，点击右侧主按钮确认后执行）。")
+            ? (Loc.IsEnglish ? $"Selected {cnt} recommended item(s). Review each action before confirming." : $"已勾选当前视图中 {cnt} 项推荐清理项，请在确认前核对每项的处理方式。")
             : (Loc.IsEnglish ? "No additional high-confidence items in current view." : "当前视图中暂无额外高置信推荐项。");
     }
 
@@ -1513,6 +1513,17 @@ public partial class MainWindow : Window
         }
     }
 
+    private bool ConfirmLargeCleanup(IEnumerable<CleanCandidate> candidates)
+    {
+        if (!SafetyGuard.RequiresLargeCleanupConfirmation(candidates)) return true;
+        bool en = Loc.IsEnglish;
+        return MessageBox.Show(this,
+            en ? "This operation permanently deletes more than 2 GiB or 20,000 files. Continue?"
+               : "本次直接删除总量超过 2 GiB 或 20,000 个文件。确认继续永久删除？",
+            en ? "Large permanent cleanup" : "大批量永久删除确认",
+            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+    }
+
     private async void BtnQuickCleanAllSafe_Click(object sender, RoutedEventArgs e)
     {
         if (_isCleaning || _scanningZones.Count > 0) return;
@@ -1551,11 +1562,11 @@ public partial class MainWindow : Window
                 ? $"Review all {allSafe.Count} Green Safe Online item(s) across writable zones (estimated {CleanCandidate.FormatBytes(totalBytes)}):"
                 : $"即将一键清理全部可写专区的【绿区 · 在线安全】项目（共 {allSafe.Count} 项，预计处理 {CleanCandidate.FormatBytes(totalBytes)}），请核对完整清单：",
             en
-                ? "Safety Promise: Only Green Safe items are cleaned (never touches Read-Only zones, Yellow workspaces, Blue offline caches, Redlines, or .gemini/antigravity/scratch). Never kills running AI apps; installer residuals and temp dirs go to Windows Recycle Bin."
-                : "安全承诺：仅清理绿区安全项（绝不碰只读诊断区、黄区工作区、蓝区离线缓存、红区及 .gemini/antigravity/scratch 源码工作区）；绝不关闭运行中的 AI 桌面端，安装包残留与临时目录均移入 Windows 回收站。",
+                ? "Check the action for each green item. Direct cleanup permanently deletes the listed cache files. Recycle actions send files individually to the Windows Recycle Bin and keep directory structures. Files added since the scan stay in place."
+                : "请核对各绿区项目的处理方式。直接清理会永久删除清单中的缓存文件。标为回收的文件逐个移入 Windows 回收站，目录结构保留。扫描后新增的文件留在原处。",
             confirmRows,
             hiddenCount: 0);
-        if (!okConfirm) return;
+        if (!okConfirm || !ConfirmLargeCleanup(allSafe.Select(x => x.Item))) return;
 
         _isCleaning = true;
         UpdateBusyIndicators(en ? $"Cleaning Green safe caches ({allSafe.Count} items)..." : $"正在跨区执行绿区安全清理（共 {allSafe.Count} 项）...");
@@ -1713,11 +1724,11 @@ public partial class MainWindow : Window
                 ? $"About to clean {selected.Count} selected item(s) in [{zName}] (estimated {CleanCandidate.FormatBytes(totalBytes)}). Review the complete list below:"
                 : $"即将清理【{zName}】已勾选的 {selected.Count} 项（预计处理 {CleanCandidate.FormatBytes(totalBytes)}），请核对下方完整清单：",
             en
-                ? "Safety Promise: Never closes running AI apps; automatically skips locked files, NTFS junctions, and protected descendants. Workspaces, backups, and installers move safely to Windows Recycle Bin."
-                : "安全承诺：绝不关闭运行中的 AI 桌面端，自动跳过被占用文件、全部 NTFS 联接与受保护后代；工作区/归档/安装包残留均移入 Windows 回收站可随时还原。",
+                ? "Direct cleanup permanently deletes the listed cache files. Recycle actions keep the directory structure and process files individually. You can restore a file while it remains in the Recycle Bin. If Windows cannot confirm recycling, check the audit log and the Recycle Bin before retrying."
+                : "直接清理会永久删除清单中的缓存文件。回收操作保留目录结构，逐个处理文件。文件仍在回收站时可以还原。若 Windows 未能确认回收，请先核对日志和回收站再重试。",
             confirmRows,
             hiddenSelected);
-        if (!confirmed) return;
+        if (!confirmed || !ConfirmLargeCleanup(selected)) return;
 
         _isCleaning = true;
         UpdateBusyIndicators(en ? $"Cleaning {selected.Count} selected item(s)..." : $"正在执行清理（共 {selected.Count} 项）...");
@@ -1995,7 +2006,7 @@ public partial class MainWindow : Window
             Id = "act:recycle",
             Category = en ? "System" : "系统",
             Title = en ? "Open Windows Recycle Bin" : "打开 Windows 回收站",
-            Subtitle = en ? "Review or restore recycled AI workspace folders" : "查看、还原或清空移入回收站的文件与目录",
+            Subtitle = en ? "Review or restore files still in the Windows Recycle Bin" : "查看或还原仍在 Windows 回收站中的文件",
             SearchKeywords = "recycle bin trash 回收站",
             Execute = () => BtnOpenRecycleBin_Click(this, new RoutedEventArgs())
         });
@@ -2167,11 +2178,11 @@ public partial class MainWindow : Window
               "2. GPT / Codex: Never touches %USERPROFILE%\\.codex & SQLite DBs (O(1) telemetry only), MSIX package, runtimes, or .codex junction targets.\n\n" +
               "3. DeepSeek Harness: Never touches .dsh/profiles, dsh-runtimes, skills junctions, sessions, .credentials.yaml, or auth storage.\n\n" +
               "4. Claude Code (Strict Read-Only): 0 deletable candidates; protects file-history rollback copies, shell-snapshots, projects & credentials.\n\n" +
-              "5. AI Toolchains: Only expired uv/pip/npm download caches are cleanable (skipping NTFS junctions); pnpm/store, Playwright/Puppeteer, and Hugging Face/Ollama/LM Studio stay strictly read-only.\n\n" +
+              "5. AI toolchains. Eligible caches include expired uv, pip, npm and NuGet HTTP downloads and Go build caches. The pnpm store, browser installations and model libraries are read-only.\n\n" +
               "6. AI IDEs (Cursor / Windsurf / Trae): Only top-level offline Electron caches with per-IDE process locking; hard-protects User, state.vscdb, workspaceStorage, extensions & CachedExtensionVSIXs.\n\n" +
               "7. Local AI / VHDX (Strict Read-Only): WSL2/Docker ext4.vhdx, Cline/Roo Code/Continue, ComfyUI, and controlled read-only community packs (0 deletions).\n\n" +
               "8. System C: & All Drives: Only hardcoded trusted user caches (LocalAppData\\Temp, CrashDumps, WER, D3DSCache, GPU shader caches — NEVER arbitrary %TEMP% redirects), shallow Downloads installers/flagged executables, and authorized marker-gated build outputs (excluding bin); WinSxS, Windows\\Installer, Package Cache, hiberfil.sys, pagefile.sys & unconfigured drives stay strictly Caution/Read-Only.\n\n" +
-              "9. Global Iron Laws: Unified executor gate validates (Zone, Action, Path); FOF_WANTNUKEWARNING prevents silent permanent-delete fallback; OS roots & .ssh/.gnupg/.aws/.kube/Documents/Desktop permanently protected; full ancestor-chain junction checks; zero process killing."
+              "9. Every cleanup uses a scanned file list valid for 15 minutes. Direct deletion checks the file handle and is permanent. Recycle actions require confirmation from Windows for each file and preserve directory structures."
             : "【八专区引擎级硬红线保护（双层实时校验 + 执行器授权闸门）】\n\n" +
               "1. Antigravity 专区\n" +
               "   • 永不触碰：conversations 主对话库、.gemini/antigravity/scratch（默认项目源码与 Git 仓库目录）、.gemini/config、.env、登录态 Network/LocalStorage/IndexedDB/Service Worker Database、最近 72 小时会话产物。\n\n" +
@@ -2190,7 +2201,7 @@ public partial class MainWindow : Window
               "8. C 盘与全盘智能体检（安全清理 + 系统高危警戒）\n" +
               "   • 绿区仅硬编码授权可信用户态缓存（绝不信任任意 %TEMP% 重定向）；黄区仅限下载目录单文件与授权工作区 Marker-Gated 产物（剔除 bin）；WinSxS / Installer / Package Cache / hiberfil.sys / pagefile.sys 及未授权数据盘均永久锁定为警戒/只读。\n\n" +
               "9. 通用铁律\n" +
-              "   • 执行器入口强制二次核验 (Zone, Action, Path)；回收启用 FOF_WANTNUKEWARNING 杜绝静默永久销毁；全祖先链联接校验；绝不强杀运行中桌面进程。";
+              "   • 每次清理使用有效期为 15 分钟的扫描清单。直接删除逐个核对文件句柄，删除后无法通过回收站还原。回收操作保留目录结构，逐个向 Windows 请求回收确认。";
         MessageBox.Show(this, msg, Loc.T("BtnRedlines"), MessageBoxButton.OK, MessageBoxImage.Information);
     }
 

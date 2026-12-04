@@ -13,20 +13,25 @@ public static class ZoneScanner
         @"^(clean-windows|e2e-isolated-.*|fixtures-.*|native-e2e-.*|stage-qa.*|build-tmp.*|tmp-stage.*)$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    public static ZoneScanReport ScanZone(ZoneId zone, ZoneProcessInfo? preloadedProc = null, CancellationToken ct = default)
+    public static ZoneScanReport ScanZone(ZoneId zone, ZoneProcessInfo? preloadedProc = null, CancellationToken ct = default,
+        bool codexTempOnly = false, bool useDefaultCodexTemp = false)
     {
         var sw = Stopwatch.StartNew();
         var proc = preloadedProc ?? SafetyGuard.GetZoneProcesses(zone);
         var def = ZoneCatalog.Get(zone);
-        var settings = SettingsStore.Load();
-
         try
         {
             ct.ThrowIfCancellationRequested();
+            var capturedAt = DateTime.UtcNow;
+            string? revision = null;
+            string? policyError = null;
+            try { revision = SettingsStore.GetCleanupPolicyRevision(); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { policyError = ex.Message; }
+            var settings = SettingsStore.Load();
             var report = zone switch
             {
                 ZoneId.Antigravity => ScanAntigravity(settings, proc, ct),
-                ZoneId.GptCodex => ScanGptCodex(settings, proc, ct),
+                ZoneId.GptCodex => ScanGptCodex(settings, proc, ct, codexTempOnly, useDefaultCodexTemp),
                 ZoneId.DeepSeekHarness => ScanDeepSeekHarness(settings, proc, ct),
                 ZoneId.ClaudeCode => ScanClaudeCode(proc, ct),
                 ZoneId.AiToolchains => ScanAiToolchains(settings, proc, ct),
@@ -35,6 +40,23 @@ public static class ZoneScanner
                 ZoneId.SystemDrives => ScanSystemDrives(settings, proc, ct),
                 _ => new ZoneScanReport { Zone = zone, ProcessInfo = proc }
             };
+            foreach (var item in report.Candidates.Where(x => x.ActionType != CleanActionType.None &&
+                         (x.CanSelect || x.Tier == CleanTier.OfflineCache)))
+            {
+                string reason = $"无法验证当前清理策略：{policyError}";
+                if (revision != null && CleanupExecutionPlan.TryFreeze(item, settings, capturedAt, ct, out reason, scanRevision: revision)) continue;
+                item.CanSelect = false;
+                item.IsRecommended = false;
+                item.Tier = CleanTier.ProtectedSkipped;
+                item.ActionType = CleanActionType.None;
+                item.Reason = item.ScanSkippedReasons.Count == 0 ? reason :
+                    $"{reason} ({CleanupExecutionPlan.DescribeSkips(item.ScanSkippedReasons)})";
+            }
+            if (policyError != null)
+            {
+                report.ErrorMessage = policyError;
+                report.IoErrorCount++;
+            }
             sw.Stop();
             report.ElapsedMs = sw.ElapsedMilliseconds;
             report.IsDetected = def.DetectInstalled() || report.Candidates.Count > 0;
@@ -211,6 +233,7 @@ public static class ZoneScanner
                         Tier = CleanTier.RecycleCandidate,
                         ActionType = CleanActionType.RecycleDirectoryOrFile,
                         Title = $"历史会话产物 brain/{sub.Name[..Math.Min(8, sub.Name.Length)]}...",
+                        MinAgeDays = settings.WorkspaceMinAgeDays,
                         Category = "历史会话产物",
                         Path = sub.FullName,
                         SizeBytes = st.TotalBytes,
@@ -294,7 +317,7 @@ public static class ZoneScanner
         return report;
     }
 
-    private static ZoneScanReport ScanGptCodex(CleanerSettings settings, ZoneProcessInfo proc, CancellationToken ct)
+    private static ZoneScanReport ScanGptCodex(CleanerSettings settings, ZoneProcessInfo proc, CancellationToken ct, bool tempOnly, bool useDefaultTemp)
     {
         var report = new ZoneScanReport { Zone = ZoneId.GptCodex, ProcessInfo = proc };
         var list = report.Candidates;
@@ -305,7 +328,7 @@ public static class ZoneScanner
         bool validCustomCache = !string.IsNullOrWhiteSpace(customCache) &&
             SafetyGuard.ValidateCustomRootPath(customCache, out _) &&
             Directory.Exists(customCache);
-        if (validCustomCache)
+        if (validCustomCache && !useDefaultTemp)
         {
             AddOnlineSweepCandidate(report, ZoneId.GptCodex,
                 "Codex 临时缓存 (temp)",
@@ -313,7 +336,16 @@ public static class ZoneScanner
                 Path.Combine(customCache, "temp"),
                 minAgeDays: tempDays, pruneEmpty: true,
                 reason: $"超过 {tempDays} 天且未被 ChatGPT.exe 占用的临时文件，自动跳过所有目录联接与占用锁", ct);
-
+        }
+        else if (string.IsNullOrWhiteSpace(customCache) || useDefaultTemp)
+        {
+            AddOnlineSweepCandidate(report, ZoneId.GptCodex, "Codex 临时缓存 (temp)", "运行临时文件",
+                Path.Combine(LocalApp, "CodexCleaner", "temp"), tempDays, pruneEmpty: false,
+                reason: $"超过 {tempDays} 天的 CodexCleaner 临时文件", ct);
+        }
+        if (tempOnly) return report;
+        if (validCustomCache)
+        {
             AddOnlineSweepCandidate(report, ZoneId.GptCodex,
                 "Pip 下载缓存 (pip)",
                 "包管理缓存",
@@ -669,6 +701,7 @@ public static class ZoneScanner
                     Tier = CleanTier.RecycleCandidate,
                     ActionType = CleanActionType.RecycleDirectoryOrFile,
                     Title = leaf,
+                    MinAgeDays = minAgeDays,
                     Category = t.Category,
                     Path = t.Path,
                     SizeBytes = sz,
@@ -1247,7 +1280,7 @@ public static class ZoneScanner
                 ct.ThrowIfCancellationRequested();
                 string full = Path.Combine(ide.RoamingDir, sub);
                 if (!Directory.Exists(full) || SafetyGuard.HasReparsePointInChain(full)) continue;
-                var sw = SafetyGuard.SweepFiles(full, minAgeDays: 0, doApply: false, pruneEmptySubdirs: false, ct);
+                var sw = SafetyGuard.PreviewSweepFiles(full, minAgeDays: 0, ct);
                 report.AccessDeniedCount += sw.AccessDeniedCount;
                 if (sw.EligibleBytes < 1024 * 1024) continue;
 
@@ -1519,7 +1552,7 @@ public static class ZoneScanner
                 });
                 return;
             }
-            var sw = SafetyGuard.SweepFiles(spec.Path, spec.MinDays, doApply: false, pruneEmptySubdirs: false, ct);
+            var sw = SafetyGuard.PreviewSweepFiles(spec.Path, spec.MinDays, ct);
             if (sw.AccessDeniedCount > 0) Interlocked.Add(ref deniedAccum, sw.AccessDeniedCount);
             if (sw.IoErrorCount > 0) Interlocked.Add(ref ioAccum, sw.IoErrorCount);
             if (sw.EligibleBytes < 1024 * 1024 && sw.EligibleFiles < 10) return;
@@ -1610,6 +1643,7 @@ public static class ZoneScanner
                         Tier = wl ? CleanTier.ProtectedSkipped : CleanTier.RecycleCandidate,
                         ActionType = wl ? CleanActionType.None : CleanActionType.RecycleDirectoryOrFile,
                         Title = roleTitle,
+                        MinAgeDays = Math.Max(settings.WorkspaceMinAgeDays, 14),
                         Category = isDefinitiveInstaller ? "下载安装包" : "待确认大文件",
                         Path = fi.FullName,
                         SizeBytes = fi.Length,
@@ -1871,6 +1905,7 @@ public static class ZoneScanner
                 Tier = CleanTier.RecycleCandidate,
                 ActionType = CleanActionType.RecycleDirectoryOrFile,
                 Title = $"[{drive}] 过期构建产物 ({item.Stack}) · {projName}\\{leaf}",
+                MinAgeDays = ageDays,
                 Category = "跨盘开发构建缓存",
                 Path = item.Path,
                 SizeBytes = st.TotalBytes,
@@ -1994,7 +2029,7 @@ public static class ZoneScanner
     {
         ct.ThrowIfCancellationRequested();
         if (!Directory.Exists(path)) return;
-        var sw = SafetyGuard.SweepFiles(path, minAgeDays, doApply: false, pruneEmptySubdirs: false, ct);
+        var sw = SafetyGuard.PreviewSweepFiles(path, minAgeDays, ct);
         report.AccessDeniedCount += sw.AccessDeniedCount;
         report.IoErrorCount += sw.IoErrorCount;
         if (sw.EligibleBytes <= 0 && sw.EligibleFiles <= 0) return;
@@ -2032,7 +2067,7 @@ public static class ZoneScanner
     {
         ct.ThrowIfCancellationRequested();
         if (!Directory.Exists(path)) return;
-        var sw = SafetyGuard.SweepFiles(path, minAgeDays, doApply: false, pruneEmptySubdirs: false, ct);
+        var sw = SafetyGuard.PreviewSweepFiles(path, minAgeDays, ct);
         report.AccessDeniedCount += sw.AccessDeniedCount;
         report.IoErrorCount += sw.IoErrorCount;
         if (sw.EligibleBytes <= 0 && sw.EligibleFiles <= 0) return;
@@ -2073,7 +2108,7 @@ public static class ZoneScanner
         Parallel.ForEach(existing, new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = ct }, x =>
         {
             ct.ThrowIfCancellationRequested();
-            var sw = SafetyGuard.SweepFiles(x.Full, minAgeDays: 0, doApply: false, pruneEmptySubdirs: false, ct);
+            var sw = SafetyGuard.PreviewSweepFiles(x.Full, minAgeDays: 0, ct);
             if (sw.AccessDeniedCount > 0) Interlocked.Add(ref deniedAccum, sw.AccessDeniedCount);
             if (sw.IoErrorCount > 0) Interlocked.Add(ref ioAccum, sw.IoErrorCount);
             if (sw.EligibleBytes < 1024 * 1024) return;

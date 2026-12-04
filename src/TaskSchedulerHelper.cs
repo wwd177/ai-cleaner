@@ -9,22 +9,8 @@ public static class TaskSchedulerHelper
 
     private static string? ResolveScriptPath()
     {
-        string baseDir = AppContext.BaseDirectory;
-        var candidates = new[]
-        {
-            Path.Combine(baseDir, @"scripts\CodexCleaner\Manage-ScheduledTask.ps1"),
-            Path.Combine(baseDir, @"CodexCleaner\Manage-ScheduledTask.ps1"),
-            Path.GetFullPath(Path.Combine(baseDir, @"..\scripts\CodexCleaner\Manage-ScheduledTask.ps1")),
-            Path.GetFullPath(Path.Combine(baseDir, @"..\CodexCleaner\Manage-ScheduledTask.ps1")),
-            Path.GetFullPath(Path.Combine(baseDir, @"..\..\scripts\CodexCleaner\Manage-ScheduledTask.ps1")),
-            Path.GetFullPath(Path.Combine(baseDir, @"..\..\CodexCleaner\Manage-ScheduledTask.ps1"))
-        };
-        foreach (var c in candidates)
-        {
-            if (File.Exists(c) && !SafetyGuard.HasReparsePointInChain(c))
-                return c;
-        }
-        return null;
+        string script = Path.Combine(AppContext.BaseDirectory, @"scripts\CodexCleaner\Manage-ScheduledTask.ps1");
+        return File.Exists(script) && !SafetyGuard.HasReparsePointInChain(script) ? script : null;
     }
 
     private static (bool Completed, int ExitCode, string Stdout, string Stderr) RunPowerShellWithDeadline(IEnumerable<string> argList, int timeoutMs)
@@ -110,8 +96,8 @@ public static class TaskSchedulerHelper
         string? scriptPath = ResolveScriptPath();
         if (string.IsNullOrEmpty(scriptPath))
             return (false, Loc.IsEnglish
-                ? "Manage-ScheduledTask.ps1 not found under scripts\\CodexCleaner or adjacent CodexCleaner directory."
-                : "未找到 Manage-ScheduledTask.ps1（请确保 scripts\\CodexCleaner 或同级 CodexCleaner 目录存在）");
+                ? "Extract the complete release, including scripts\\CodexCleaner, next to AICleaner.exe."
+                : "请完整解压发行包，将 scripts\\CodexCleaner 保留在 AICleaner.exe 旁。");
 
         var args = new List<string>
         {

@@ -1,4 +1,4 @@
-# AI 清理助手 (AI Cleaner for Windows) v3.4.1
+# AI 清理助手 (AI Cleaner for Windows) v3.5.0
 
 简体中文 | [English](./README.en.md)
 
@@ -10,39 +10,37 @@
 
 面向 Windows 10 / 11 的原生 `.NET 10 + WPF` **双主题液态玻璃（冰蓝浅色 × 午夜极光深色）跨平台 AI 生态安全清理与空间诊断工具**，覆盖 **8 大 AI 生态与全盘专区**，集成 **交互式 Squarified Treemap 空间地图**、**`Ctrl+K` 全局快捷命令面板**、**拖拽目录即刻只读透视**、**官方安全维护命令一键复制**、**清理历史趋势柱状图**、**配置安全导入导出**、**跨区总览与 Top 10 空间大户**、**中英文实时无重启切换**、**受控只读社区诊断包**、**可选轻量系统托盘预警**、版本化 **CLI JSON 接口** 与 **Scoop / WinGet 分发清单**。
 
-专为重度使用 **Antigravity**、**GPT / Codex Desktop (ChatGPT)**、**DeepSeek Harness (DSH)**、**Claude Code**、**Cursor / Windsurf / Trae**、**WSL2 / Docker VHDX / ComfyUI / Cline** 以及 **uv / pip / npm / pnpm / Playwright / Hugging Face / Ollama** 的开发者设计：在**绝不关闭运行中桌面端、绝不误删会话/回滚副本/扩展/登录态/NTFS 目录联接**的前提下，精准洞察并安全释放磁盘空间。
+支持 Antigravity、GPT / Codex Desktop、DeepSeek Harness、Claude Code、常见 AI IDE、开发工具缓存与模型存储。扫描可查看占用、候选项及保护原因。执行前请核对每项的处理方式，缓存直接删除后无法通过 Windows 回收站还原。
 
 ---
 
-## v3.4 旗舰体验：C 盘与全盘智能体检（8 专区）
+## v3.5.0 的清理方式
 
-- **全新第 8 专区：C 盘与全盘智能体检 (`system-drives`)**：借鉴 `Winapp2`、`BleachBit`、`Roomy`、`Kondo` 与 `dev-cleaner` 社区安全规则，智能区分 **「安全可清」「谨慎回收」「高危警戒（严禁手删）」**：
-  - **绿区 · C 盘安全可清**：仅硬编码授权可信用户态可重建缓存（`AppData\Local\Temp`、`CrashDumps`、`WER` 错误报告、`D3DSCache`、NVIDIA/AMD/Intel GPU 着色器缓存），强制最短保留期、自动跳过占用锁与 NTFS 联接，**绝不信任被劫持/重定向的 `%TEMP%` 环境变量**。
-  - **黄区 · 谨慎回收（回收站）**：浅层识别真实 `Downloads` 目录中超期 `.msi`/`.msix`/`.appx` 安装包与带警示标注的大型 `.exe`/`.iso` 文件（默认不自动推荐），以及已授权工作区跨盘 Marker-Gated 过期构建产物（`node_modules`/`.next`/`target`/`obj(含 project.assets.json)`，严格剔除 `bin`）；并启用 `FOF_WANTNUKEWARNING` 杜绝静默永久删除降级。
-  - **警戒 · 系统高危雷达（橙红专属徽章 · 0 自动删除）**：实时监控全盘低剩余空间预警，以 O(1) Win32 元数据识别 `hiberfil.sys`、`pagefile.sys`、`swapfile.sys`，并精准警戒 `WinSxS`、`Windows\Installer`、`ProgramData\Package Cache`、`Windows.old`、`SoftwareDistribution\Download`、`DeliveryOptimization`，附带带权限与影响说明的官方安全维护命令一键复制。
-- **侧边栏全盘实时健康看板**：动态呈现本机全部固定磁盘（`C:` / `D:` / `E:` / `F:`...）已用率与警戒状态，**单击任意盘符即刻弹出该盘的交互式 Squarified Treemap 空间地图**。
-- **v3.4.1 安全加固**：将 `.gemini\antigravity\scratch` 升级为引擎级硬保护红区（绝不自动清理用户新建项目与 Git 仓库）；配置损坏时启用 Fail-Closed 保护锁定并禁止静默覆盖；导入备份拒绝误选扫描报告/日志；GUI 单实例保护与跨进程原子局部保存；可滚动零截断全量双语清理确认窗；拆解“直接释放”与“移入回收站”单调累计统计；整树回收深度复核受保护后代与 ComfyUI 工程；PowerShell 定时与清理脚本自动同步 GUI 白名单与 Fail-Closed 校验；内置 **104 项沙箱隔离回归自检**（零触碰真实用户配置与缓存）。
+- **扫描决定可处理的文件。** 每项计划记录文件身份、大小、创建及修改时间，有效期为 15 分钟。扫描后新增的文件留在原处。计划过期或清理策略改变时需要重新扫描。单个候选清单超过 5,000 个成员，或遍历达到检查上限，会转为只读。
+- **缓存可以直接永久删除。** 确认后，引擎在支持的本地固定 NTFS 卷上逐个核验文件句柄。硬链接、云占位文件、联接和无法验证身份的成员会被跳过。GUI 中一次计划直接删除超过 2 GiB 或 20,000 个文件，需要额外确认。
+- **回收站按文件处理。** 工作区、旧备份和临时目录保留目录结构，只将已确认的文件逐个交给 Windows 回收站。发现受保护的 Git 仓库、凭据、数据库、ComfyUI 或 Electron 登录数据时，会跳过对应回收目标。Windows 拒绝回收或未确认结果时，该候选停止，已处理的文件可能已在回收站。可恢复性取决于文件是否仍在回收站。
+- **按日志核对结果。** 清理历史分别记录直接删除与已确认回收的字节数。移入回收站的文件仍占用磁盘。审计记录包含计划编号、扫描及执行阶段的跳过原因和有限数量的已处理路径样本。配套 PowerShell 命令和每周任务通过同一个 C# 引擎执行。
 
 ---
 
-## 八大生态与全盘专区红线矩阵
+## 八个专区的扫描与清理范围
 
-| 专区 (`slug`) | 可安全清理目标 | 只读雷达 / 引擎硬红线保护（永不触碰） |
+| 专区 (`slug`) | 可安全清理目标 | 只读雷达与清理保护范围 |
 | :--- | :--- | :--- |
 | **Antigravity 专区**<br>`antigravity` | 更新器残留、运行缓存、崩溃与客户端日志、超期会话产物、离线 Electron / 分区缓存 | `.gemini\antigravity\conversations` 主对话库、`.gemini\antigravity\scratch` 默认项目源码与 Git 工作区、`.gemini\config`、`.env`、登录态（`Network` / `Local Storage` / `IndexedDB` / `Service Worker\Database`）、72 小时内活跃会话 |
 | **GPT / Codex 专区**<br>`gpt-codex` | 自定义 Codex 缓存目录（`temp` / `pip` / `npm` / `uv` / 离线 `browser-cache` & `desktop-logs`）、自定义工作区 `_tmp`/`__pycache__` 与超期大目录（回收站）、每周定时任务开关 | `%USERPROFILE%\.codex` 全目录及 SQLite（仅 O(1) 体积诊断）、`OpenAI.Codex` MSIX 包、`.codex` 全部 NTFS 联接与真实目标、`runtimes` |
 | **DeepSeek Harness 专区**<br>`deepseek-harness` | 更新器残留、`.dsh\cache`、历史配置备份、超 14 天旧附件（回收站）、离线桌面与分区缓存 | `.dsh\profiles`（含插件联接）、`dsh-runtimes`、`skills` 联接、`sessions`、`.credentials.yaml` 与登录态 |
 | **Claude Code 专区**<br>`claude-code` | **无（严格只读诊断专区，0 删除候选）** | `%USERPROFILE%\.claude` 全目录与 `.claude.json`（含 `file-history` 编辑回滚副本、`shell-snapshots`、`projects`、`settings.json` 及凭据） |
-| **AI 工具链与模型雷达**<br>`ai-toolchains` | 仅 `uv` / `pip` / `npm` 超期纯下载缓存（绿区，跳过 NTFS 联接） | **只读雷达**：`pnpm\store`（硬链接）、`ms-playwright` / `puppeteer`、`huggingface` / `modelscope` / `ollama` / `lm-studio` |
+| **AI 工具链与模型雷达**<br>`ai-toolchains` | 超期的 `uv`、`pip`、`npm`、NuGet HTTP 下载缓存及 Go 编译缓存 | **只读雷达**：`pnpm\store`（硬链接）、`ms-playwright` / `puppeteer`、`huggingface` / `modelscope` / `ollama` / `lm-studio` |
 | **AI IDE 专区**<br>`ai-ides` | 仅 Cursor / Windsurf / Trae **顶层**离线 Electron 缓存（按各自 IDE 进程独立加锁，退出后可清） | **硬保护 & 只读诊断**：`User` 设置、`globalStorage\state.vscdb`（O(1) 诊断）、`workspaceStorage`、扩展目录、`CachedExtensionVSIXs`、`.cursor`/`.codeium`/`.trae` 与登录态 |
 | **本地生态 / VHDX 雷达**<br>`local-ai-ecosystem` | **无（严格只读诊断专区，0 删除候选）** | WSL2 / Docker `ext4.vhdx` 虚拟盘（附 `wsl --shutdown` + `Optimize-VHD` 官方压缩提示）、Cline / Roo Code / Continue、ComfyUI `models`/`output`、受控只读社区规则包 `packs/` |
 | **C 盘与全盘智能体检**<br>`system-drives` | 绿区硬编码可信用户态缓存（`Temp` / `CrashDumps` / `WER` / `D3DSCache` / GPU 着色器）、黄区下载安装包与授权工作区 Marker-Gated 过期构建产物（排除 `bin`） | **高危警戒雷达（0 自动删除）**：`WinSxS`、`Windows\Installer`、`ProgramData\Package Cache`、`Windows.old`、`hiberfil.sys`、`pagefile.sys`、`swapfile.sys`、重定向 `%TEMP%` 与未授权数据盘 |
 
 ### 引擎级全局安全铁律
 1. **执行器统一授权闸门**：`SafetyGuard.ExecuteCandidate` 在物理操作前独立复核 `(Zone, ActionType, Path)` 及经过 `ValidateCustomRootPath` 校验的自定义目录，拒绝一切跨区或未授权路径；永久硬保护系统目录、`.ssh`、`.gnupg`、`.aws`、`.kube`、`Documents`、`Desktop`。
-2. **四级隔离 + 只读诊断标识**：绿区在线安全 · 黄区回收站可撤销 · 蓝区离线按单产品进程加锁（清理中途重启自动中止） · 只读诊断雷达 / 红区双层拦截。
+2. **四级隔离 + 只读诊断标识**：绿区在线安全 · 黄区逐文件回收 · 蓝区离线按单产品进程加锁（清理中途重启自动中止） · 只读诊断雷达 / 红区双层拦截。
 3. **全祖先链实时 ReparsePoint 校验 & 失败封闭**：扫描、删除及回收前均沿完整祖先链复核 `ReparsePoint` 并跳过符号链接/目录联接；路径不可验证时拒绝执行。
-4. **70+ 项内置回归自检与 JSON 审计日志**：覆盖执行器越权反例、AI IDE 顶层缓存隔离、WSL2 VHDX 样本、恶意社区规则包拦截、双语键对齐与 CLI 混合状态契约。
+4. **隔离回归自检与 JSON 审计日志**：覆盖执行器越权反例、AI IDE 顶层缓存隔离、WSL2 VHDX 样本、恶意社区规则包拦截、双语键对齐与 CLI 混合状态契约。
 
 ---
 
@@ -65,16 +63,16 @@ dotnet publish .\src\AICleaner.csproj -c Release -r win-x64 --no-self-contained 
 ## CLI 只读体检 (`schemaVersion: 1.0`) 与 Agent Skill
 
 ```powershell
-# 查看全部 7 个专区与安装检测状态（JSON）
+# 查看全部 8 个专区与安装检测状态（JSON）
 .\publish\AICleaner.exe --list-zones --json
 
-# 扫描全部 7 个专区并输出结构化 JSON 体检报告
+# 扫描全部 8 个专区并输出结构化 JSON 体检报告
 .\publish\AICleaner.exe --dry-run --json
 
-# 仅扫描指定专区（antigravity / gpt-codex / deepseek-harness / claude-code / ai-toolchains / ai-ides / local-ai-ecosystem）
+# 仅扫描指定专区（antigravity / gpt-codex / deepseek-harness / claude-code / ai-toolchains / ai-ides / local-ai-ecosystem / system-drives）
 .\publish\AICleaner.exe --dry-run --json --zone local-ai-ecosystem
 
-# 运行全部隔离安全回归自检（不触碰真实用户文件）
+# 运行内置回归自检并保存结果
 .\publish\AICleaner.exe --self-test .\selftest.txt
 ```
 
