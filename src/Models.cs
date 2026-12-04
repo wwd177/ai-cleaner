@@ -391,6 +391,7 @@ public sealed class ZoneScanReport
     public DateTime ScannedAt { get; set; } = DateTime.Now;
     public ScanStatus Status { get; set; } = ScanStatus.Ok;
     public int AccessDeniedCount { get; set; }
+    public int IoErrorCount { get; set; }
     public long ElapsedMs { get; set; }
     public bool IsDetected { get; set; }
     public string? ErrorMessage { get; set; }
@@ -416,9 +417,11 @@ public sealed class CleanItemOutcome
     public bool Succeeded { get; set; }
     public bool Blocked { get; set; }
     public long FreedBytes { get; set; }
+    public long RecycledBytes { get; set; }
     public long CleanedFiles { get; set; }
     public long SkippedLocked { get; set; }
     public long SkippedJunctions { get; set; }
+    public int ErrorCount { get; set; }
     public string Message { get; set; } = "";
 }
 
@@ -428,15 +431,43 @@ public sealed class CleanRunAudit
     public string Zone { get; set; } = "";
     public int SelectedCount { get; set; }
     public long TotalFreedBytes { get; set; }
+    public long TotalRecycledBytes { get; set; }
     public List<CleanItemOutcome> Outcomes { get; set; } = new();
 
     public string DisplayTime =>
         DateTime.TryParse(Timestamp, out var dt) ? dt.ToString("yyyy-MM-dd HH:mm:ss") : Timestamp;
     public string FreedText => CleanCandidate.FormatBytes(TotalFreedBytes);
+    public string RecycledText => CleanCandidate.FormatBytes(TotalRecycledBytes);
     public string ZoneLabel => ZoneCatalog.GetByNameOrSlug(Zone)?.LocalizedDisplayName ?? Zone;
-    public string SummaryLine => Loc.IsEnglish
-        ? $"Succeeded {Outcomes.Count(o => o.Succeeded)} · Blocked/Skipped {Outcomes.Count(o => o.Blocked)} · Freed {FreedText}"
-        : $"成功 {Outcomes.Count(o => o.Succeeded)} 项 · 跳过/拦截 {Outcomes.Count(o => o.Blocked)} 项 · 释放 {FreedText}";
+    public string SummaryLine
+    {
+        get
+        {
+            int ok = Outcomes.Count(o => o.Succeeded);
+            int blk = Outcomes.Count(o => o.Blocked);
+            if (Loc.IsEnglish)
+            {
+                return TotalRecycledBytes > 0
+                    ? $"OK {ok} · Blocked {blk} · Freed {FreedText} · Recycled {RecycledText}"
+                    : $"OK {ok} · Blocked {blk} · Freed {FreedText}";
+            }
+            return TotalRecycledBytes > 0
+                ? $"成功 {ok} 项 · 跳过/拦截 {blk} 项 · 直接释放 {FreedText} · 移入回收站 {RecycledText}"
+                : $"成功 {ok} 项 · 跳过/拦截 {blk} 项 · 释放 {FreedText}";
+        }
+    }
+}
+
+public sealed class SpaceMapInspectResult
+{
+    public bool Exists { get; init; }
+    public bool IsReparsePoint { get; init; }
+    public bool Inaccessible { get; init; }
+    public string? ErrorMessage { get; init; }
+    public int AccessDeniedCount { get; init; }
+    public int IoErrorCount { get; init; }
+    public long TotalBytes { get; init; }
+    public List<SpaceMapEntry> Entries { get; init; } = new();
 }
 
 public sealed class SpaceMapEntry

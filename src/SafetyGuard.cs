@@ -15,6 +15,9 @@ public sealed class DirStats
     public long DirCount;
     public long JunctionCount;
     public int AccessDeniedCount;
+    public int IoErrorCount;
+    public int ProtectedDescendantCount;
+    public string? FirstProtectedDescendant;
     public DateTime NewestWriteUtc = DateTime.MinValue;
     public bool RootIsJunction;
 }
@@ -31,6 +34,7 @@ public sealed class SweepStats
     public long SkippedJunctions;
     public long SkippedProtected;
     public int AccessDeniedCount;
+    public int IoErrorCount;
     public bool AbortedByCallback;
     public DateTime NewestEligibleUtc = DateTime.MinValue;
     public List<string> Errors = new();
@@ -215,6 +219,7 @@ public static class SafetyGuard
     //      (e.g. CustomCodexCacheRoot) to be enumerated as a custom cache root!
     private static readonly string[] AutoDiscoveredJunctionTargets = BuildAutoDiscoveredJunctionTargets();
     internal static string[]? TestExtraAutoJunctionTargets;
+    internal static Func<ZoneId, ZoneProcessInfo?>? TestProcessOverride;
 
     // Container roots that themselves can NEVER be deleted as a whole (only eligible interior items may be swept).
     private static readonly HashSet<string> ProtectedContainerSelf = BuildProtectedContainerSelf();
@@ -259,6 +264,7 @@ public static class SafetyGuard
             Path.Combine(UserHome, @".gemini\settings.json"),
             Path.Combine(UserHome, @".gemini\bin"),
             Path.Combine(UserHome, @".gemini\antigravity\conversations"),
+            Path.Combine(UserHome, @".gemini\antigravity\scratch"),
             Path.Combine(UserHome, @".gemini\antigravity\builtin"),
             Path.Combine(UserHome, @".gemini\antigravity\lib"),
             Path.Combine(UserHome, @".gemini\antigravity\mcp"),
@@ -426,7 +432,6 @@ public static class SafetyGuard
             Path.Combine(UserHome, @".gemini\antigravity\brain"),
             Path.Combine(UserHome, @".gemini\antigravity\cache"),
             Path.Combine(UserHome, @".gemini\antigravity\crashes"),
-            Path.Combine(UserHome, @".gemini\antigravity\scratch"),
             Path.Combine(UserHome, @".gemini\logs"),
             Path.Combine(Roaming, "Antigravity"),
             Path.Combine(Roaming, @"Antigravity\Partitions"),
@@ -530,17 +535,14 @@ public static class SafetyGuard
                 return true;
         }
 
-        var customCodex = SettingsStore.Load().CustomCodexCacheRoot;
-        if (!string.IsNullOrWhiteSpace(customCodex) && TryNormalizePath(customCodex, out var ccNorm))
+        var codexProt = SettingsStore.GetNormalizedCustomCodexProtected();
+        for (int i = 0; i < codexProt.Length; i++)
         {
-            foreach (var sub in new[] { "runtimes", "native-runtimes", "app-metadata", "plugin-staging", "command-staging" })
-            {
-                string p = ccNorm + "\\" + sub;
-                if (key == p || key.StartsWith(p + "\\", StringComparison.OrdinalIgnoreCase))
-                    return true;
-                if (protectAncestors && p.StartsWith(key + "\\", StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
+            var p = codexProt[i];
+            if (key == p || key.StartsWith(p + "\\", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (protectAncestors && p.StartsWith(key + "\\", StringComparison.OrdinalIgnoreCase))
+                return true;
         }
         return false;
     }
@@ -560,17 +562,12 @@ public static class SafetyGuard
             if (key == w || w.StartsWith(key + "\\", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
-        var customCodex = SettingsStore.Load().CustomCodexCacheRoot;
-        if (!string.IsNullOrWhiteSpace(customCodex) && TryNormalizePath(customCodex, out var ccNorm))
+        var codexCont = SettingsStore.GetNormalizedCustomCodexContainers();
+        for (int i = 0; i < codexCont.Length; i++)
         {
-            if (key == ccNorm || ccNorm.StartsWith(key + "\\", StringComparison.OrdinalIgnoreCase))
+            var c = codexCont[i];
+            if (key == c || c.StartsWith(key + "\\", StringComparison.OrdinalIgnoreCase))
                 return true;
-            foreach (var sub in new[] { "temp", "pip", "npm", "uv", "browser-cache", "desktop-logs" })
-            {
-                string c = ccNorm + "\\" + sub;
-                if (key == c || c.StartsWith(key + "\\", StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
         }
         return false;
     }
@@ -856,8 +853,7 @@ public static class SafetyGuard
                         Path.Combine(UserHome, @".gemini\antigravity\cache"),
                         Path.Combine(UserHome, @".gemini\antigravity\crashes"),
                         Path.Combine(UserHome, @".gemini\logs"),
-                        Path.Combine(Roaming, @"Antigravity\logs"),
-                        Path.Combine(UserHome, @".gemini\antigravity\scratch")))
+                        Path.Combine(Roaming, @"Antigravity\logs")))
                     return true;
 
                 if (item.ActionType == CleanActionType.RecycleDirectoryOrFile)
@@ -1112,11 +1108,33 @@ public static class SafetyGuard
     };
 
     /// <summary>
+    /// Detects a ComfyUI project directory (either named "ComfyUI" or containing both "models" + "comfy" + "main.py")
+    /// so workspace whole-directory recycling never destroys read-only Local AI ComfyUI model weights or outputs.
+    /// </summary>
+    public static bool IsComfyUiProjectDirectory(string dirPath)
+    {
+        if (string.IsNullOrWhiteSpace(dirPath)) return false;
+        try
+        {
+            string leaf = Path.GetFileName(dirPath.TrimEnd('\\', '/'));
+            if (leaf.Equals("ComfyUI", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (Directory.Exists(Path.Combine(dirPath, "models")) &&
+                Directory.Exists(Path.Combine(dirPath, "comfy")) &&
+                File.Exists(Path.Combine(dirPath, "main.py")))
+                return true;
+        }
+        catch { }
+        return false;
+    }
+
+    /// <summary>
     /// High-performance Win32 FindFirstFileExW directory measurer via FileSystemEnumerable (zero FileInfo heap churn,
     /// zero per-file stat syscalls). Preserves full partial stats if any directory throws UnauthorizedAccessException
-    /// and NEVER follows NTFS junctions or symlinks.
+    /// or IOException, NEVER follows NTFS junctions or symlinks, and optionally audits every descendant for
+    /// protected subtrees, Electron Partition auth folders, user whitelists, and ComfyUI projects.
     /// </summary>
-    public static DirStats MeasureDirectory(string rootPath, CancellationToken ct = default)
+    public static DirStats MeasureDirectory(string rootPath, CancellationToken ct = default, bool checkProtectedDescendants = false)
     {
         var stats = new DirStats();
         ct.ThrowIfCancellationRequested();
@@ -1135,6 +1153,12 @@ public static class SafetyGuard
             return stats;
         }
         try { stats.NewestWriteUtc = Directory.GetLastWriteTimeUtc(rootPath); } catch { }
+
+        if (checkProtectedDescendants && IsComfyUiProjectDirectory(rootPath))
+        {
+            stats.ProtectedDescendantCount++;
+            stats.FirstProtectedDescendant ??= rootPath;
+        }
 
         var stack = new Stack<string>();
         stack.Push(rootPath);
@@ -1158,9 +1182,14 @@ public static class SafetyGuard
                 // Transient directory removed concurrently by a live app; do not misreport as access denied.
                 continue;
             }
+            catch (IOException)
+            {
+                stats.IoErrorCount++;
+                continue;
+            }
             catch
             {
-                stats.AccessDeniedCount++;
+                stats.IoErrorCount++;
                 continue;
             }
             if ((currAttrs & FileAttributes.ReparsePoint) != 0)
@@ -1182,6 +1211,9 @@ public static class SafetyGuard
                     FastEnumOpts);
 
                 using var e = enumerable.GetEnumerator();
+                bool currHasModels = false;
+                bool currHasComfy = false;
+                bool currHasMainPy = false;
                 while (true)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -1197,6 +1229,7 @@ public static class SafetyGuard
                     }
                     catch (IOException)
                     {
+                        stats.IoErrorCount++;
                         break;
                     }
                     if (!hasNext) break;
@@ -1210,6 +1243,35 @@ public static class SafetyGuard
                     if (item.LastWriteUtc > stats.NewestWriteUtc)
                         stats.NewestWriteUtc = item.LastWriteUtc;
 
+                    if (checkProtectedDescendants)
+                    {
+                        // Zero-extra-syscall ComfyUI signature tracking + fast normalized path protection audit
+                        string leafName = Path.GetFileName(item.FullPath);
+                        if (item.IsDirectory)
+                        {
+                            if (leafName.Equals("ComfyUI", StringComparison.OrdinalIgnoreCase))
+                            {
+                                stats.ProtectedDescendantCount++;
+                                stats.FirstProtectedDescendant ??= item.FullPath;
+                            }
+                            else if (leafName.Equals("models", StringComparison.OrdinalIgnoreCase)) currHasModels = true;
+                            else if (leafName.Equals("comfy", StringComparison.OrdinalIgnoreCase)) currHasComfy = true;
+                        }
+                        else if (leafName.Equals("main.py", StringComparison.OrdinalIgnoreCase))
+                        {
+                            currHasMainPy = true;
+                        }
+
+                        string normKey = item.FullPath.TrimEnd('\\', '/').ToLowerInvariant();
+                        if (IsContainerSelfOrAncestor(normKey) ||
+                            IsHardSubtreeMatch(normKey, protectAncestors: false) ||
+                            SettingsStore.IsWhitelistedNormalized(normKey, protectAncestors: false))
+                        {
+                            stats.ProtectedDescendantCount++;
+                            stats.FirstProtectedDescendant ??= item.FullPath;
+                        }
+                    }
+
                     if (item.IsDirectory)
                     {
                         stats.DirCount++;
@@ -1221,12 +1283,87 @@ public static class SafetyGuard
                         stats.FileCount++;
                     }
                 }
+                if (checkProtectedDescendants && currHasModels && currHasComfy && currHasMainPy)
+                {
+                    stats.ProtectedDescendantCount++;
+                    stats.FirstProtectedDescendant ??= curr;
+                }
             }
             catch (OperationCanceledException) { throw; }
             catch (UnauthorizedAccessException) { stats.AccessDeniedCount++; }
-            catch { }
+            catch (IOException) { stats.IoErrorCount++; }
+            catch { stats.IoErrorCount++; }
         }
         return stats;
+    }
+
+    /// <summary>
+    /// Preview helper whose eligibility rules match ExecuteCandidate(RecycleExpiredChildren) 1:1:
+    /// evaluates direct files by file LastWriteTimeUtc and direct subdirectories as whole units by subtree NewestWriteUtc,
+    /// skipping junctions, protected/whitelisted descendants, and access-denied/IO-error subtrees.
+    /// </summary>
+    public static SweepStats MeasureRecycleExpiredChildrenPreview(string rootPath, int minAgeDays, CancellationToken ct = default)
+    {
+        var st = new SweepStats();
+        ct.ThrowIfCancellationRequested();
+        if (!TryNormalizePath(rootPath, out _) || !Directory.Exists(rootPath))
+            return st;
+        if (HasReparsePointInChain(rootPath))
+        {
+            st.SkippedJunctions++;
+            return st;
+        }
+        if (SettingsStore.IsWhitelisted(rootPath, protectAncestors: false) || IsProtectedForTraversal(rootPath, includeUserWhitelist: false))
+        {
+            st.SkippedProtected++;
+            return st;
+        }
+
+        var cutoffUtc = minAgeDays <= 0 ? DateTime.MaxValue : DateTime.UtcNow.AddDays(-minAgeDays);
+        try
+        {
+            foreach (var entry in new DirectoryInfo(rootPath).EnumerateFileSystemInfos())
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    if (IsReparsePoint(entry)) { st.SkippedJunctions++; continue; }
+                    if (IsProtectedForDelete(entry.FullName, includeUserWhitelist: true)) { st.SkippedProtected++; continue; }
+
+                    if (entry is FileInfo fi)
+                    {
+                        if (minAgeDays > 0 && fi.LastWriteTimeUtc > cutoffUtc) { st.SkippedRecent++; continue; }
+                        st.EligibleFiles++;
+                        st.EligibleBytes += fi.Length;
+                        if (fi.LastWriteTimeUtc > st.NewestEligibleUtc) st.NewestEligibleUtc = fi.LastWriteTimeUtc;
+                    }
+                    else if (entry is DirectoryInfo sub)
+                    {
+                        var ds = MeasureDirectory(sub.FullName, ct, checkProtectedDescendants: true);
+                        st.AccessDeniedCount += ds.AccessDeniedCount;
+                        st.IoErrorCount += ds.IoErrorCount;
+                        if (ds.JunctionCount > 0) { st.SkippedJunctions += ds.JunctionCount; continue; }
+                        if (ds.ProtectedDescendantCount > 0) { st.SkippedProtected += ds.ProtectedDescendantCount; continue; }
+                        if (ds.AccessDeniedCount > 0 || ds.IoErrorCount > 0) continue;
+                        if (minAgeDays > 0 && ds.NewestWriteUtc > cutoffUtc) { st.SkippedRecent += Math.Max(1, ds.FileCount); continue; }
+                        if (ds.TotalBytes <= 0 && ds.FileCount == 0) continue;
+                        st.EligibleFiles += Math.Max(1, ds.FileCount);
+                        st.EligibleBytes += ds.TotalBytes;
+                        if (ds.NewestWriteUtc > st.NewestEligibleUtc) st.NewestEligibleUtc = ds.NewestWriteUtc;
+                    }
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (UnauthorizedAccessException) { st.AccessDeniedCount++; }
+                catch (IOException) { st.IoErrorCount++; }
+                catch { st.IoErrorCount++; }
+            }
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (UnauthorizedAccessException) { st.AccessDeniedCount++; }
+        catch (IOException) { st.IoErrorCount++; }
+        catch { st.IoErrorCount++; }
+
+        return st;
     }
 
     public static Dictionary<ZoneId, ZoneProcessInfo> GetAllZoneProcesses()
@@ -1263,7 +1400,12 @@ public static class SafetyGuard
         return result;
     }
 
-    public static ZoneProcessInfo GetZoneProcesses(ZoneId zone) => GetAllZoneProcesses()[zone];
+    public static ZoneProcessInfo GetZoneProcesses(ZoneId zone)
+    {
+        var testOverride = TestProcessOverride?.Invoke(zone);
+        if (testOverride != null) return testOverride;
+        return GetAllZoneProcesses()[zone];
+    }
 
     public static SweepStats SweepFiles(string rootPath, int minAgeDays, bool doApply, bool pruneEmptySubdirs, CancellationToken ct = default, Func<bool>? shouldAbort = null)
     {
@@ -1338,8 +1480,10 @@ public static class SafetyGuard
                         st.AccessDeniedCount++;
                         break;
                     }
-                    catch (IOException)
+                    catch (IOException ex)
                     {
+                        st.IoErrorCount++;
+                        if (st.Errors.Count < 15) st.Errors.Add($"{Path.GetFileName(curr)}: {ex.Message}");
                         break;
                     }
                     if (!hasNext) break;
@@ -1404,12 +1548,22 @@ public static class SafetyGuard
                         }
                     }
                     catch (UnauthorizedAccessException) { st.AccessDeniedCount++; }
-                    catch { }
+                    catch (IOException ex)
+                    {
+                        st.IoErrorCount++;
+                        if (st.Errors.Count < 15) st.Errors.Add($"{Path.GetFileName(entry.FullPath)}: {ex.Message}");
+                    }
+                    catch { st.IoErrorCount++; }
                 }
             }
             catch (OperationCanceledException) { throw; }
             catch (UnauthorizedAccessException) { st.AccessDeniedCount++; }
-            catch { }
+            catch (IOException ex)
+            {
+                st.IoErrorCount++;
+                if (st.Errors.Count < 15) st.Errors.Add($"{Path.GetFileName(curr)}: {ex.Message}");
+            }
+            catch { st.IoErrorCount++; }
         }
 
         if (doApply && pruneEmptySubdirs && visitedSubdirs.Count > 0 && !st.AbortedByCallback)
@@ -1471,11 +1625,15 @@ public static class SafetyGuard
             throw new InvalidOperationException($"路径或其祖先包含目录联接/符号链接，已拦截：{path}");
         if (Directory.Exists(path))
         {
-            var stats = MeasureDirectory(path);
+            var stats = MeasureDirectory(path, checkProtectedDescendants: true);
             if (stats.JunctionCount > 0)
                 throw new InvalidOperationException($"内部包含 {stats.JunctionCount} 个目录联接，禁止直接回收：{path}");
+            if (stats.ProtectedDescendantCount > 0)
+                throw new InvalidOperationException($"内部包含受保护目录/白名单/敏感存储后代（{stats.FirstProtectedDescendant}），禁止整树回收：{path}");
             if (stats.AccessDeniedCount > 0)
                 throw new InvalidOperationException($"内部存在 {stats.AccessDeniedCount} 处权限受限目录，禁止整树回收：{path}");
+            if (stats.IoErrorCount > 0)
+                throw new InvalidOperationException($"内部遍历发生 {stats.IoErrorCount} 处 I/O 读取错误，禁止整树回收：{path}");
         }
 
         // Pre-verify target volume Recycle Bin availability (prevent silent permanent-delete fallback on disabled volumes)
@@ -1523,23 +1681,64 @@ public static class SafetyGuard
         return (-1, -1);
     }
 
-    /// <summary>Roomy/Mole-style read-only Top-N directory & file Space Map inspector (never follows junctions, supports CancellationToken).</summary>
-    public static (long TotalBytes, List<SpaceMapEntry> Entries) InspectTopEntries(string rootPath, int maxItems = 45, CancellationToken ct = default)
+    /// <summary>Roomy/Mole-style read-only Top-N directory & file Space Map inspector (never follows junctions, reports access/IO errors honestly).</summary>
+    public static SpaceMapInspectResult InspectTopEntriesDetailed(string rootPath, int maxItems = 45, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        var results = new ConcurrentBag<SpaceMapEntry>();
+        bool en = Loc.IsEnglish;
         if (string.IsNullOrWhiteSpace(rootPath) || !Directory.Exists(rootPath))
-            return (0, new List<SpaceMapEntry>());
+        {
+            return new SpaceMapInspectResult
+            {
+                Exists = false,
+                Inaccessible = true,
+                ErrorMessage = en ? "Directory does not exist or is no longer available." : "目标目录不存在或已不可用。"
+            };
+        }
+
+        // Refuse to traverse root or ancestor NTFS junctions/symlinks!
+        if (rootPath.TrimEnd('\\', '/').Length > 3 && HasReparsePointInChain(rootPath))
+        {
+            return new SpaceMapInspectResult
+            {
+                Exists = true,
+                IsReparsePoint = true,
+                Inaccessible = true,
+                ErrorMessage = en
+                    ? "Target folder or its ancestor is an NTFS junction/symlink. Traversal is blocked for safety."
+                    : "目标目录或其祖先链包含 NTFS 目录联接/符号链接，已按只读安全规则禁止穿越枚举。"
+            };
+        }
 
         FileSystemInfo[] children;
         try
         {
             children = new DirectoryInfo(rootPath).EnumerateFileSystemInfos().ToArray();
         }
-        catch
+        catch (UnauthorizedAccessException ex)
         {
-            return (0, new List<SpaceMapEntry>());
+            return new SpaceMapInspectResult
+            {
+                Exists = true,
+                Inaccessible = true,
+                AccessDeniedCount = 1,
+                ErrorMessage = en ? $"Access denied: {ex.Message}" : $"目录权限受限，无法读取：{ex.Message}"
+            };
         }
+        catch (Exception ex)
+        {
+            return new SpaceMapInspectResult
+            {
+                Exists = true,
+                Inaccessible = true,
+                IoErrorCount = 1,
+                ErrorMessage = en ? $"Unable to read directory: {ex.Message}" : $"目录读取失败：{ex.Message}"
+            };
+        }
+
+        var results = new ConcurrentBag<SpaceMapEntry>();
+        int deniedAccum = 0;
+        int ioAccum = 0;
 
         Parallel.ForEach(children, new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = ct }, info =>
         {
@@ -1567,6 +1766,8 @@ public static class SafetyGuard
                     else
                     {
                         var st = MeasureDirectory(dir.FullName, ct);
+                        if (st.AccessDeniedCount > 0) Interlocked.Add(ref deniedAccum, st.AccessDeniedCount);
+                        if (st.IoErrorCount > 0) Interlocked.Add(ref ioAccum, st.IoErrorCount);
                         results.Add(new SpaceMapEntry
                         {
                             Name = dir.Name,
@@ -1596,7 +1797,8 @@ public static class SafetyGuard
                 }
             }
             catch (OperationCanceledException) { throw; }
-            catch { }
+            catch (UnauthorizedAccessException) { Interlocked.Increment(ref deniedAccum); }
+            catch { Interlocked.Increment(ref ioAccum); }
         });
 
         ct.ThrowIfCancellationRequested();
@@ -1608,7 +1810,22 @@ public static class SafetyGuard
         foreach (var e in ordered)
             e.ShareRatio = sum > 0 ? (double)e.SizeBytes / sum : 0.0;
 
-        return (sum, ordered.Take(maxItems).ToList());
+        return new SpaceMapInspectResult
+        {
+            Exists = true,
+            Inaccessible = false,
+            AccessDeniedCount = deniedAccum,
+            IoErrorCount = ioAccum,
+            TotalBytes = sum,
+            Entries = ordered.Take(maxItems).ToList()
+        };
+    }
+
+    /// <summary>Compatibility wrapper returning (TotalBytes, Entries).</summary>
+    public static (long TotalBytes, List<SpaceMapEntry> Entries) InspectTopEntries(string rootPath, int maxItems = 45, CancellationToken ct = default)
+    {
+        var res = InspectTopEntriesDetailed(rootPath, maxItems, ct);
+        return (res.TotalBytes, res.Entries);
     }
 
     /// <summary>BitBroom/Mole-style CLI read-only dry-run report across all registered zones.</summary>
@@ -1657,6 +1874,15 @@ public static class SafetyGuard
 
         try
         {
+            // Force-sync latest settings from disk and fail-closed if settings.json is corrupted/unreadable!
+            SettingsStore.ReloadFromDisk();
+            if (SettingsStore.IsSettingsCorrupted)
+            {
+                outcome.Blocked = true;
+                outcome.Message = $"配置文件 settings.json 读取失败或已损坏（{SettingsStore.SettingsLoadError}），为防自定义白名单失效已暂停全部清理";
+                return outcome;
+            }
+
             // Dual-path live validation right before any physical mutation (BitBroom pattern)
             if (ZoneCatalog.Get(item.Zone).IsReadOnlyZone || item.IsReadOnlyDiagnostic || item.IsCautionAlert)
             {
@@ -1737,15 +1963,21 @@ public static class SafetyGuard
                     return false;
                 };
                 var sw = SweepFiles(item.Path, item.MinAgeDays, doApply: true, pruneEmptySubdirs: false, shouldAbort: abortIfRestarted);
-                outcome.Succeeded = !restartedMidSweep || sw.DeletedFiles > 0;
-                outcome.Blocked = restartedMidSweep;
+                int errCnt = sw.Errors.Count + sw.IoErrorCount + sw.AccessDeniedCount;
+                bool hardFailed = !restartedMidSweep && sw.DeletedFiles == 0 && errCnt > 0;
+                outcome.Succeeded = !restartedMidSweep && !hardFailed;
+                outcome.Blocked = restartedMidSweep || hardFailed;
                 outcome.FreedBytes = sw.DeletedBytes;
                 outcome.CleanedFiles = sw.DeletedFiles;
                 outcome.SkippedLocked = sw.SkippedLocked;
                 outcome.SkippedJunctions = sw.SkippedJunctions;
+                outcome.ErrorCount = errCnt;
+                string errHint = errCnt > 0 ? $"（含 {errCnt} 处失败/受限）" : "";
                 outcome.Message = restartedMidSweep
                     ? $"检测到应用重新启动，已立即中止剩余清理（此前已清 {sw.DeletedFiles} 文件 / {CleanCandidate.FormatBytes(sw.DeletedBytes)}）"
-                    : $"已清理 {sw.DeletedFiles} 文件 ({CleanCandidate.FormatBytes(sw.DeletedBytes)})，保留目录骨架";
+                    : (hardFailed
+                        ? $"清理失败：未能删除目标文件（失败/受限 {errCnt} 处，占用 {sw.SkippedLocked}）"
+                        : $"已清理 {sw.DeletedFiles} 文件 ({CleanCandidate.FormatBytes(sw.DeletedBytes)})，保留目录骨架{errHint}");
                 return outcome;
             }
 
@@ -1762,12 +1994,19 @@ public static class SafetyGuard
                         effectiveMinAge = Math.Max(effectiveMinAge, 7);
                 }
                 var sw = SweepFiles(item.Path, effectiveMinAge, doApply: true, pruneEmptySubdirs: item.PruneEmptySubdirs);
-                outcome.Succeeded = true;
+                int errCnt = sw.Errors.Count + sw.IoErrorCount + sw.AccessDeniedCount;
+                bool hardFailed = sw.DeletedFiles == 0 && sw.EligibleFiles > 0 && errCnt > 0;
+                outcome.Succeeded = !hardFailed;
+                outcome.Blocked = hardFailed;
                 outcome.FreedBytes = sw.DeletedBytes;
                 outcome.CleanedFiles = sw.DeletedFiles;
                 outcome.SkippedLocked = sw.SkippedLocked;
                 outcome.SkippedJunctions = sw.SkippedJunctions;
-                outcome.Message = $"已清理 {sw.DeletedFiles} 文件 ({CleanCandidate.FormatBytes(sw.DeletedBytes)})，跳过占用 {sw.SkippedLocked} / 联接 {sw.SkippedJunctions}";
+                outcome.ErrorCount = errCnt;
+                string errNote = errCnt > 0 ? $" / 失败受限 {errCnt}" : "";
+                outcome.Message = hardFailed
+                    ? $"清理失败：未能删除预期文件（占用 {sw.SkippedLocked} / 失败受限 {errCnt}）"
+                    : $"已清理 {sw.DeletedFiles} 文件 ({CleanCandidate.FormatBytes(sw.DeletedBytes)})，跳过占用 {sw.SkippedLocked} / 联接 {sw.SkippedJunctions}{errNote}";
                 return outcome;
             }
 
@@ -1780,10 +2019,11 @@ public static class SafetyGuard
                     return outcome;
                 }
                 var cutoffUtc = item.MinAgeDays <= 0 ? DateTime.MaxValue : DateTime.UtcNow.AddDays(-item.MinAgeDays);
-                long freed = 0;
+                long recycled = 0;
                 long count = 0;
                 long locked = 0;
                 long juncs = 0;
+                int errCnt = 0;
 
                 var di = new DirectoryInfo(item.Path);
                 foreach (var entry in di.EnumerateFileSystemInfos())
@@ -1799,40 +2039,48 @@ public static class SafetyGuard
                             if (IsFileLocked(fi.FullName)) { locked++; continue; }
                             long len = fi.Length;
                             MoveToRecycleBin(fi.FullName);
-                            freed += len;
+                            recycled += len;
                             count++;
                         }
                         else if (entry is DirectoryInfo sub)
                         {
-                            var st = MeasureDirectory(sub.FullName);
+                            var st = MeasureDirectory(sub.FullName, checkProtectedDescendants: true);
                             if (st.JunctionCount > 0) { juncs += st.JunctionCount; continue; }
+                            if (st.ProtectedDescendantCount > 0) continue;
+                            if (st.AccessDeniedCount > 0 || st.IoErrorCount > 0) { errCnt++; continue; }
                             if (item.MinAgeDays > 0 && st.NewestWriteUtc > cutoffUtc) continue;
                             MoveToRecycleBin(sub.FullName);
-                            freed += st.TotalBytes;
+                            recycled += st.TotalBytes;
                             count += Math.Max(1, st.FileCount);
                         }
                     }
                     catch
                     {
                         locked++;
+                        errCnt++;
                     }
                 }
-                outcome.Succeeded = true;
-                outcome.FreedBytes = freed;
+                bool failedAll = count == 0 && errCnt > 0;
+                outcome.Succeeded = !failedAll;
+                outcome.Blocked = failedAll;
+                outcome.FreedBytes = 0; // Same-volume Recycle Bin move does not free disk space until emptied
+                outcome.RecycledBytes = recycled;
                 outcome.CleanedFiles = count;
                 outcome.SkippedLocked = locked;
                 outcome.SkippedJunctions = juncs;
-                outcome.Message = $"已将 {count} 项 ({CleanCandidate.FormatBytes(freed)}) 移入回收站，跳过占用 {locked} / 联接 {juncs}";
+                outcome.ErrorCount = errCnt;
+                outcome.Message = $"已将 {count} 项 ({CleanCandidate.FormatBytes(recycled)}) 移入回收站（清空回收站后释放），跳过占用 {locked} / 联接 {juncs}";
                 return outcome;
             }
 
             if (item.ActionType == CleanActionType.RecycleBatchDirectories)
             {
                 var activeCutoffUtc = DateTime.UtcNow.AddHours(-HardActiveFloorHours);
-                long freed = 0;
+                long recycled = 0;
                 long dirDone = 0;
                 long skipped = 0;
                 long juncs = 0;
+                int errCnt = 0;
 
                 foreach (var dirPath in item.BatchPaths)
                 {
@@ -1842,24 +2090,30 @@ public static class SafetyGuard
                         if (!IsValidWorkspaceBatchMember(dirPath)) { skipped++; continue; }
                         if (!Directory.Exists(dirPath)) continue;
                         if (IsProtectedForDelete(dirPath) || HasReparsePointInChain(dirPath)) { skipped++; continue; }
-                        var st = MeasureDirectory(dirPath);
+                        var st = MeasureDirectory(dirPath, checkProtectedDescendants: true);
                         if (st.JunctionCount > 0) { juncs += st.JunctionCount; skipped++; continue; }
+                        if (st.ProtectedDescendantCount > 0 || st.AccessDeniedCount > 0 || st.IoErrorCount > 0) { skipped++; continue; }
                         if (st.NewestWriteUtc > activeCutoffUtc) { skipped++; continue; }
                         MoveToRecycleBin(dirPath);
-                        freed += st.TotalBytes;
+                        recycled += st.TotalBytes;
                         dirDone++;
                     }
                     catch
                     {
                         skipped++;
+                        errCnt++;
                     }
                 }
-                outcome.Succeeded = true;
-                outcome.FreedBytes = freed;
+                bool failedAll = dirDone == 0 && errCnt > 0;
+                outcome.Succeeded = !failedAll;
+                outcome.Blocked = failedAll;
+                outcome.FreedBytes = 0;
+                outcome.RecycledBytes = recycled;
                 outcome.CleanedFiles = dirDone;
                 outcome.SkippedLocked = skipped;
                 outcome.SkippedJunctions = juncs;
-                outcome.Message = $"已将 {dirDone} 个临时目录 ({CleanCandidate.FormatBytes(freed)}) 移入回收站，跳过 {skipped}";
+                outcome.ErrorCount = errCnt;
+                outcome.Message = $"已将 {dirDone} 个临时目录 ({CleanCandidate.FormatBytes(recycled)}) 移入回收站（清空回收站后释放），跳过 {skipped}";
                 return outcome;
             }
 
@@ -1882,12 +2136,24 @@ public static class SafetyGuard
                 long files = 1;
                 if (Directory.Exists(item.Path))
                 {
-                    var st = MeasureDirectory(item.Path);
+                    var st = MeasureDirectory(item.Path, checkProtectedDescendants: true);
                     if (st.JunctionCount > 0)
                     {
                         outcome.Blocked = true;
                         outcome.SkippedJunctions = st.JunctionCount;
                         outcome.Message = $"内部含 {st.JunctionCount} 个目录联接，已拦截";
+                        return outcome;
+                    }
+                    if (st.ProtectedDescendantCount > 0)
+                    {
+                        outcome.Blocked = true;
+                        outcome.Message = $"内部含受保护目录/白名单/ComfyUI 或敏感存储后代（{st.FirstProtectedDescendant}），已拦截";
+                        return outcome;
+                    }
+                    if (st.AccessDeniedCount > 0 || st.IoErrorCount > 0)
+                    {
+                        outcome.Blocked = true;
+                        outcome.Message = $"内部存在权限受限({st.AccessDeniedCount})或 I/O 错误({st.IoErrorCount})，禁止整树回收";
                         return outcome;
                     }
                     if (item.EnforceActive72hFloor && st.NewestWriteUtc > activeCutoffUtc)
@@ -1926,9 +2192,10 @@ public static class SafetyGuard
 
                 MoveToRecycleBin(item.Path);
                 outcome.Succeeded = true;
-                outcome.FreedBytes = sz;
+                outcome.FreedBytes = 0; // Moved to same-volume Recycle Bin; disk space is reclaimed only upon emptying Recycle Bin
+                outcome.RecycledBytes = sz;
                 outcome.CleanedFiles = files;
-                outcome.Message = $"已移入 Windows 回收站 ({CleanCandidate.FormatBytes(sz)})";
+                outcome.Message = $"已移入 Windows 回收站 ({CleanCandidate.FormatBytes(sz)}，清空回收站后释放磁盘空间)";
                 return outcome;
             }
         }
@@ -1992,97 +2259,109 @@ public static class SafetyGuard
             if (!cond) allPass = false;
         }
 
-        // 0. Byte formatter precision regression tests (guards against :0.1 bug!)
-        Assert("format_bytes_mb_precision", CleanCandidate.FormatBytes(169_869_312L) == "162.0 MB");
-        Assert("format_bytes_gb_precision", CleanCandidate.FormatBytes(1_600_000_000L) == "1.49 GB");
-        Assert("format_bytes_kb_precision", CleanCandidate.FormatBytes(1536L) == "1.5 KB");
+        // Capture real user settings stamp BEFORE entering isolated test scope so we can prove ZERO touch!
+        string realSettingsPath = SettingsStore.DefaultSettingsPath;
+        bool realSettingsExistedBefore = File.Exists(realSettingsPath);
+        DateTime realSettingsMtimeBefore = realSettingsExistedBefore ? File.GetLastWriteTimeUtc(realSettingsPath) : DateTime.MinValue;
+        long realSettingsLenBefore = realSettingsExistedBefore ? new FileInfo(realSettingsPath).Length : -1;
 
-        // 1. Redline checks across all 5 zones + global defense-in-depth redlines
-        Assert("redline_antigravity_conversations", IsProtectedPath(Path.Combine(UserHome, @".gemini\antigravity\conversations\demo.pb")));
-        Assert("redline_antigravity_network", IsProtectedPath(Path.Combine(Roaming, @"Antigravity\Network\Cookies")));
-        Assert("redline_antigravity_partition_network", IsProtectedPath(Path.Combine(Roaming, @"Antigravity\Partitions\hub-browser-demo\Network\Cookies")));
-        Assert("redline_antigravity_partition_cache_allowed", !IsProtectedPath(Path.Combine(Roaming, @"Antigravity\Partitions\hub-browser-demo\Cache\data_0")));
-        Assert("redline_gpt_codex_sqlite", IsProtectedPath(Path.Combine(UserHome, @".codex\thread_history_1.sqlite")));
-        Assert("redline_gpt_msix_package", IsProtectedPath(Path.Combine(LocalApp, @"Packages\OpenAI.Codex_demo\LocalCache\Roaming\Codex\web")));
-        Assert("redline_dsh_profiles", IsProtectedPath(Path.Combine(UserHome, @".dsh\profiles\desktop\cordis.yml")));
-        Assert("redline_dsh_credentials", IsProtectedPath(Path.Combine(UserHome, @".dsh\.credentials.yaml")));
-        Assert("redline_dsh_skills", IsProtectedPath(Path.Combine(UserHome, @".dsh\skills\superagent")));
-        Assert("redline_dsh_desktop_network", IsProtectedPath(Path.Combine(Roaming, @"@deepseek-ai\dsh-desktop\Network\Cookies")));
-        Assert("redline_claude_file_history", IsProtectedPath(Path.Combine(UserHome, @".claude\file-history\rev1")));
-        Assert("redline_claude_shell_snapshots", IsProtectedPath(Path.Combine(UserHome, @".claude\shell-snapshots\snap.sh")));
-        Assert("redline_claude_json", IsProtectedPath(Path.Combine(UserHome, @".claude.json")));
-        Assert("redline_pnpm_store", IsProtectedPath(Path.Combine(LocalApp, @"pnpm\store\v10\files")));
-        Assert("redline_playwright_browsers", IsProtectedPath(Path.Combine(LocalApp, @"ms-playwright\chromium-1140")));
-        Assert("redline_huggingface_hub", IsProtectedPath(Path.Combine(UserHome, @".cache\huggingface\hub\models--demo")));
-        Assert("redline_ollama_models", IsProtectedPath(Path.Combine(UserHome, @".ollama\models\blobs")));
-        Assert("redline_user_documents", IsProtectedPath(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)));
-        Assert("redline_user_ssh", IsProtectedPath(Path.Combine(UserHome, @".ssh\id_ed25519")));
-        Assert("redline_service_worker_database", IsProtectedPath(Path.Combine(Roaming, @"Antigravity\Service Worker\Database\000001.ldb")));
-        Assert("service_worker_cachestorage_allowed", !IsProtectedPath(Path.Combine(Roaming, @"Antigravity\Service Worker\CacheStorage\demo")));
-        Assert("redline_uv_cache_root_self_protected", IsProtectedPath(Path.Combine(LocalApp, @"uv\cache")));
-        Assert("redline_uv_cache_child_allowed", !IsProtectedPath(Path.Combine(LocalApp, @"uv\cache\old-wheel.whl")));
-        var rbStat = GetRecycleBinStats();
-        Assert("recycle_bin_query_non_negative", rbStat.TotalBytes >= 0 && rbStat.ItemCount >= 0);
+        // Isolate ALL SettingsStore reads/writes inside a disposable sandbox file so --self-test NEVER mutates real user settings!
+        string sandbox = Path.Combine(Path.GetTempPath(), "aicleaner-selftest-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(sandbox);
+        string isolatedSettingsPath = Path.Combine(sandbox, "isolated-settings.json");
 
-        // 2. Live process detection & ZoneCatalog contract (8 zones in v3.4)
-        var allProcs = GetAllZoneProcesses();
-        Assert("process_snapshot_has_all_zones", allProcs.Count == ZoneCatalog.All.Count && ZoneCatalog.All.Count == 8);
-        Assert("zone_slug_roundtrip",
-            ZoneCatalog.TryParseSlug("claude-code", out var parsedCc) && parsedCc == ZoneId.ClaudeCode &&
-            ZoneCatalog.TryParseSlug("ai-toolchains", out var parsedTc) && parsedTc == ZoneId.AiToolchains &&
-            ZoneCatalog.TryParseSlug("ai-ides", out var parsedIde) && parsedIde == ZoneId.AiIdes &&
-            ZoneCatalog.TryParseSlug("local-ai-ecosystem", out var parsedLoc) && parsedLoc == ZoneId.LocalAiEcosystem &&
-            !ZoneCatalog.TryParseSlug("nonexistent-zone", out _));
-
-        // If Antigravity or GPT is currently running on this host, offline clean MUST block!
-        if (allProcs[ZoneId.GptCodex].IsRunning)
+        using (SettingsStore.EnterIsolatedTestScope(isolatedSettingsPath))
         {
-            var mockOfflineGpt = new CleanCandidate
+            // 0. Byte formatter precision regression tests (guards against :0.1 bug!)
+            Assert("format_bytes_mb_precision", CleanCandidate.FormatBytes(169_869_312L) == "162.0 MB");
+            Assert("format_bytes_gb_precision", CleanCandidate.FormatBytes(1_600_000_000L) == "1.49 GB");
+            Assert("format_bytes_kb_precision", CleanCandidate.FormatBytes(1536L) == "1.5 KB");
+
+            // 1. Redline checks across all zones + global defense-in-depth redlines
+            Assert("redline_antigravity_conversations", IsProtectedPath(Path.Combine(UserHome, @".gemini\antigravity\conversations\demo.pb")));
+            Assert("redline_antigravity_scratch_workspace", IsProtectedPath(Path.Combine(UserHome, @".gemini\antigravity\scratch\my-project\Program.cs")));
+            Assert("redline_antigravity_network", IsProtectedPath(Path.Combine(Roaming, @"Antigravity\Network\Cookies")));
+            Assert("redline_antigravity_partition_network", IsProtectedPath(Path.Combine(Roaming, @"Antigravity\Partitions\hub-browser-demo\Network\Cookies")));
+            Assert("redline_antigravity_partition_cache_allowed", !IsProtectedPath(Path.Combine(Roaming, @"Antigravity\Partitions\hub-browser-demo\Cache\data_0")));
+            Assert("redline_gpt_codex_sqlite", IsProtectedPath(Path.Combine(UserHome, @".codex\thread_history_1.sqlite")));
+            Assert("redline_gpt_msix_package", IsProtectedPath(Path.Combine(LocalApp, @"Packages\OpenAI.Codex_demo\LocalCache\Roaming\Codex\web")));
+            Assert("redline_dsh_profiles", IsProtectedPath(Path.Combine(UserHome, @".dsh\profiles\desktop\cordis.yml")));
+            Assert("redline_dsh_credentials", IsProtectedPath(Path.Combine(UserHome, @".dsh\.credentials.yaml")));
+            Assert("redline_dsh_skills", IsProtectedPath(Path.Combine(UserHome, @".dsh\skills\superagent")));
+            Assert("redline_dsh_desktop_network", IsProtectedPath(Path.Combine(Roaming, @"@deepseek-ai\dsh-desktop\Network\Cookies")));
+            Assert("redline_claude_file_history", IsProtectedPath(Path.Combine(UserHome, @".claude\file-history\rev1")));
+            Assert("redline_claude_shell_snapshots", IsProtectedPath(Path.Combine(UserHome, @".claude\shell-snapshots\snap.sh")));
+            Assert("redline_claude_json", IsProtectedPath(Path.Combine(UserHome, @".claude.json")));
+            Assert("redline_pnpm_store", IsProtectedPath(Path.Combine(LocalApp, @"pnpm\store\v10\files")));
+            Assert("redline_playwright_browsers", IsProtectedPath(Path.Combine(LocalApp, @"ms-playwright\chromium-1140")));
+            Assert("redline_huggingface_hub", IsProtectedPath(Path.Combine(UserHome, @".cache\huggingface\hub\models--demo")));
+            Assert("redline_ollama_models", IsProtectedPath(Path.Combine(UserHome, @".ollama\models\blobs")));
+            Assert("redline_user_documents", IsProtectedPath(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)));
+            Assert("redline_user_ssh", IsProtectedPath(Path.Combine(UserHome, @".ssh\id_ed25519")));
+            Assert("redline_service_worker_database", IsProtectedPath(Path.Combine(Roaming, @"Antigravity\Service Worker\Database\000001.ldb")));
+            Assert("service_worker_cachestorage_allowed", !IsProtectedPath(Path.Combine(Roaming, @"Antigravity\Service Worker\CacheStorage\demo")));
+            Assert("redline_uv_cache_root_self_protected", IsProtectedPath(Path.Combine(LocalApp, @"uv\cache")));
+            Assert("redline_uv_cache_child_allowed", !IsProtectedPath(Path.Combine(LocalApp, @"uv\cache\old-wheel.whl")));
+            var rbStat = GetRecycleBinStats();
+            Assert("recycle_bin_query_non_negative", rbStat.TotalBytes >= 0 && rbStat.ItemCount >= 0);
+
+            // 2. Live process detection & ZoneCatalog contract (8 zones) + race-free deterministic offline process lock test!
+            var allProcs = GetAllZoneProcesses();
+            Assert("process_snapshot_has_all_zones", allProcs.Count == ZoneCatalog.All.Count && ZoneCatalog.All.Count == 8);
+            Assert("zone_slug_roundtrip",
+                ZoneCatalog.TryParseSlug("claude-code", out var parsedCc) && parsedCc == ZoneId.ClaudeCode &&
+                ZoneCatalog.TryParseSlug("ai-toolchains", out var parsedTc) && parsedTc == ZoneId.AiToolchains &&
+                ZoneCatalog.TryParseSlug("ai-ides", out var parsedIde) && parsedIde == ZoneId.AiIdes &&
+                ZoneCatalog.TryParseSlug("local-ai-ecosystem", out var parsedLoc) && parsedLoc == ZoneId.LocalAiEcosystem &&
+                !ZoneCatalog.TryParseSlug("nonexistent-zone", out _));
+
+            // Race-free deterministic offline lock test using isolated sandbox CustomCodexCacheRoot + TestProcessOverride
+            // (NEVER invokes ExecuteCandidate against real user Roaming\Antigravity\Cache!)
+            string mockCodexRoot = Path.Combine(sandbox, "mock_codex_offline");
+            string mockBrowserCache = Path.Combine(mockCodexRoot, "browser-cache");
+            Directory.CreateDirectory(mockBrowserCache);
+            string mockCacheFile = Path.Combine(mockBrowserCache, "must_survive.bin");
+            File.WriteAllText(mockCacheFile, "KEEP");
+            File.SetLastWriteTimeUtc(mockCacheFile, DateTime.UtcNow.AddDays(-20));
+            try
             {
-                Zone = ZoneId.GptCodex,
-                Tier = CleanTier.OfflineCache,
-                ActionType = CleanActionType.OfflineSweepFilesKeepSkeleton,
-                Path = Path.Combine(LocalApp, @"uv\cache"),
-                CanSelect = true
-            };
-            var gptOffOut = ExecuteCandidate(mockOfflineGpt);
-            Assert("offline_gpt_blocked_while_running", gptOffOut.Blocked && !gptOffOut.Succeeded);
-        }
-        if (allProcs[ZoneId.Antigravity].IsRunning)
-        {
-            var mockOfflineAg = new CleanCandidate
+                SettingsStore.TryUpdateAndSave(s => s.CustomCodexCacheRoot = mockCodexRoot, out _);
+                TestProcessOverride = z => new ZoneProcessInfo
+                {
+                    Zone = z,
+                    RunningProcesses = new List<string> { "SimulatedApp" },
+                    RunningPids = new List<int> { 999999 }
+                };
+                var mockOfflineGpt = new CleanCandidate
+                {
+                    Zone = ZoneId.GptCodex,
+                    Tier = CleanTier.OfflineCache,
+                    ActionType = CleanActionType.OfflineSweepFilesKeepSkeleton,
+                    Path = mockBrowserCache,
+                    CanSelect = true
+                };
+                var gptOffOut = ExecuteCandidate(mockOfflineGpt);
+                Assert("v341_offline_process_check_isolated_no_real_cache_touch",
+                    gptOffOut.Blocked && !gptOffOut.Succeeded && File.Exists(mockCacheFile));
+            }
+            finally
             {
-                Zone = ZoneId.Antigravity,
-                Tier = CleanTier.OfflineCache,
-                ActionType = CleanActionType.OfflineSweepFilesKeepSkeleton,
-                Path = Path.Combine(Roaming, @"Antigravity\Cache"),
-                CanSelect = true
-            };
-            var agOffOut = ExecuteCandidate(mockOfflineAg);
-            Assert("offline_antigravity_blocked_while_running", agOffOut.Blocked && !agOffOut.Succeeded);
-        }
+                TestProcessOverride = null;
+                SettingsStore.TryUpdateAndSave(s => s.CustomCodexCacheRoot = "", out _);
+            }
 
-        // 3. User whitelist hard-protection round-trip test (isolated under %TEMP%)
-        string testWlPath = Path.Combine(Path.GetTempPath(), "__aicleaner_selftest_wl__");
-        bool hadBefore = SettingsStore.IsWhitelisted(testWlPath);
-        try
-        {
+            // 3. User whitelist hard-protection round-trip test (strictly inside isolatedSettingsPath!)
+            string testWlPath = Path.Combine(sandbox, "__aicleaner_selftest_wl__");
             SettingsStore.AddWhitelist(testWlPath);
             Assert("whitelist_blocks_protected_check", IsProtectedPath(testWlPath));
             Assert("whitelist_blocks_child_path", IsProtectedPath(Path.Combine(testWlPath, "inner.txt")));
             SettingsStore.RemoveWhitelist(testWlPath);
             Assert("whitelist_removed_cleanly", !SettingsStore.IsWhitelisted(testWlPath));
-        }
-        finally
-        {
-            if (!hadBefore) SettingsStore.RemoveWhitelist(testWlPath);
-        }
 
-        // 4. Isolated temp fixture with real NTFS Junction + locked file + recent file + old file
-        string sandbox = Path.Combine(Path.GetTempPath(), "aicleaner-selftest-" + Guid.NewGuid().ToString("N")[..8]);
-        string tempDir = Path.Combine(sandbox, "temp");
-        string sentinelDir = Path.Combine(sandbox, "sentinel");
-        string juncPath = Path.Combine(tempDir, "junc_sentinel");
+            // 4. Isolated temp fixture with real NTFS Junction + locked file + recent file + old file
+            string tempDir = Path.Combine(sandbox, "temp");
+            string sentinelDir = Path.Combine(sandbox, "sentinel");
+            string juncPath = Path.Combine(tempDir, "junc_sentinel");
         try
         {
             Directory.CreateDirectory(tempDir);
@@ -2786,6 +3065,165 @@ public static class SafetyGuard
                         ZoneCatalog.All.Count == 8 &&
                         ZoneCatalog.TryParseSlug("system-drives", out var parsedSys) && parsedSys == ZoneId.SystemDrives &&
                         Loc.VerifyParity());
+
+                    // === v3.4.1 Deep Audit Security Hardening Regression Suite ===
+                    // 1. P0 Antigravity .gemini\antigravity\scratch MUST NEVER be authorized or executed by SweepExpiredFiles / One-Click Green
+                    string agScratchDir = Path.Combine(UserHome, @".gemini\antigravity\scratch");
+                    var scratchSweepCand = new CleanCandidate
+                    {
+                        Zone = ZoneId.Antigravity,
+                        Tier = CleanTier.SafeOnline,
+                        ActionType = CleanActionType.SweepExpiredFiles,
+                        Path = agScratchDir,
+                        MinAgeDays = 7,
+                        CanSelect = true
+                    };
+                    var scratchSweepOut = ExecuteCandidate(scratchSweepCand);
+                    Assert("v341_p0_antigravity_scratch_hard_redline_and_not_authorized",
+                        IsProtectedPath(agScratchDir) &&
+                        !IsAuthorizedExecutionTarget(scratchSweepCand, out _) &&
+                        scratchSweepOut.Blocked && !scratchSweepOut.Succeeded);
+
+                    // 2. Importing a dry-run JSON scan report MUST be rejected and MUST preserve existing whitelist!
+                    string wlPreserveTarget = Path.Combine(sandbox, "must_keep_wl_item");
+                    SettingsStore.AddWhitelist(wlPreserveTarget);
+                    string fakeReportFile = Path.Combine(sandbox, "v341-dryrun-report.json");
+                    File.WriteAllText(fakeReportFile, cliJson, new UTF8Encoding(false));
+                    bool importedScanReport = SettingsStore.TryImportFromFile(fakeReportFile, out _, commit: true);
+                    string arbitraryJsonFile = Path.Combine(sandbox, "random.json");
+                    File.WriteAllText(arbitraryJsonFile, "{\"foo\":123,\"bar\":\"baz\"}", new UTF8Encoding(false));
+                    bool importedRandom = SettingsStore.TryImportFromFile(arbitraryJsonFile, out _, commit: true);
+                    Assert("v341_import_rejects_dryrun_scan_report_and_preserves_whitelist",
+                        !importedScanReport && !importedRandom && SettingsStore.IsWhitelisted(wlPreserveTarget));
+
+                    // 3. Cross-process atomic read-modify-write preserves external whitelist edits when toggling theme!
+                    string extWl = Path.Combine(sandbox, "added_by_other_process");
+                    var rawDisk = JsonSerializer.Deserialize<CleanerSettings>(File.ReadAllText(isolatedSettingsPath, Encoding.UTF8))!;
+                    rawDisk.WhitelistedPaths.Add(extWl);
+                    File.WriteAllText(isolatedSettingsPath, JsonSerializer.Serialize(rawDisk), new UTF8Encoding(false));
+                    bool themeSaved = SettingsStore.TryUpdateAndSave(s => s.UiTheme = "dark", out _);
+                    var afterTheme = SettingsStore.ReloadFromDisk();
+                    Assert("v341_cross_process_update_and_save_preserves_external_whitelist",
+                        themeSaved && afterTheme.UiTheme == "dark" && SettingsStore.IsWhitelisted(extWl));
+
+                    // 4. Whole-directory recycle MUST inspect descendants and block nested Electron Partition storage & ComfyUI projects!
+                    string wsDescRoot = Path.Combine(sandbox, "ws_desc_guard");
+                    string projWithElectron = Path.Combine(wsDescRoot, "old_electron_work");
+                    string nestedLocalStorage = Path.Combine(projWithElectron, @"Partitions\hub\Local Storage");
+                    string projWithComfy = Path.Combine(wsDescRoot, "old_ai_bundle");
+                    string nestedComfy = Path.Combine(projWithComfy, @"ComfyUI\models");
+                    Directory.CreateDirectory(nestedLocalStorage);
+                    Directory.CreateDirectory(nestedComfy);
+                    string elecFile = Path.Combine(nestedLocalStorage, "leveldb.ldb");
+                    string comfyFile = Path.Combine(nestedComfy, "checkpoint.safetensors");
+                    File.WriteAllText(elecFile, "AUTH-DATA");
+                    File.WriteAllText(comfyFile, "WEIGHTS");
+                    File.SetLastWriteTimeUtc(elecFile, DateTime.UtcNow.AddDays(-30));
+                    File.SetLastWriteTimeUtc(comfyFile, DateTime.UtcNow.AddDays(-30));
+                    SettingsStore.TryUpdateAndSave(s => s.ExtraWorkspaceRoots = new List<string> { wsDescRoot }, out _);
+                    var elecStats = MeasureDirectory(projWithElectron, checkProtectedDescendants: true);
+                    var comfyStats = MeasureDirectory(projWithComfy, checkProtectedDescendants: true);
+                    var elecExec = ExecuteCandidate(new CleanCandidate
+                    {
+                        Zone = ZoneId.GptCodex,
+                        Tier = CleanTier.RecycleCandidate,
+                        ActionType = CleanActionType.RecycleDirectoryOrFile,
+                        Path = projWithElectron,
+                        CanSelect = true
+                    });
+                    var comfyExec = ExecuteCandidate(new CleanCandidate
+                    {
+                        Zone = ZoneId.GptCodex,
+                        Tier = CleanTier.RecycleCandidate,
+                        ActionType = CleanActionType.RecycleDirectoryOrFile,
+                        Path = projWithComfy,
+                        CanSelect = true
+                    });
+                    Assert("v341_whole_dir_recycle_blocks_protected_electron_and_comfyui_descendants",
+                        elecStats.ProtectedDescendantCount > 0 && comfyStats.ProtectedDescendantCount > 0 &&
+                        elecExec.Blocked && !elecExec.Succeeded && File.Exists(elecFile) &&
+                        comfyExec.Blocked && !comfyExec.Succeeded && File.Exists(comfyFile));
+
+                    // 5. MeasureRecycleExpiredChildrenPreview matches RecycleExpiredChildren 1:1 (skips recent updater & mixed-age subdir)
+                    string previewTestRoot = Path.Combine(sandbox, "preview_align");
+                    string mixedSub = Path.Combine(previewTestRoot, "mixed_group");
+                    string oldSub = Path.Combine(previewTestRoot, "old_group");
+                    Directory.CreateDirectory(mixedSub);
+                    Directory.CreateDirectory(oldSub);
+                    string mixedOld = Path.Combine(mixedSub, "old.png");
+                    string mixedNew = Path.Combine(mixedSub, "new.png");
+                    string oldGroupFile = Path.Combine(oldSub, "old2.png");
+                    string freshUpdater = Path.Combine(previewTestRoot, "setup_new.exe");
+                    File.WriteAllBytes(mixedOld, new byte[4096]);
+                    File.WriteAllBytes(mixedNew, new byte[2048]);
+                    File.WriteAllBytes(oldGroupFile, new byte[8192]);
+                    File.WriteAllBytes(freshUpdater, new byte[4096]);
+                    File.SetLastWriteTimeUtc(mixedOld, DateTime.UtcNow.AddDays(-30));
+                    File.SetLastWriteTimeUtc(mixedNew, DateTime.UtcNow.AddHours(-2));
+                    File.SetLastWriteTimeUtc(oldGroupFile, DateTime.UtcNow.AddDays(-30));
+                    Directory.SetLastWriteTimeUtc(oldSub, DateTime.UtcNow.AddDays(-30));
+                    File.SetLastWriteTimeUtc(freshUpdater, DateTime.UtcNow.AddHours(-2));
+                    var alignedPreview = MeasureRecycleExpiredChildrenPreview(previewTestRoot, minAgeDays: 14);
+                    Assert("v341_recycle_preview_matches_executor_mixed_age_and_updater_floor",
+                        alignedPreview.EligibleBytes == 8192 && alignedPreview.EligibleFiles == 1 && alignedPreview.SkippedRecent >= 2);
+
+                    // 6. Fine-grained child whitelist protects ONLY the whitelisted file without locking the whole cache container!
+                    string fineCacheDir = Path.Combine(sandbox, "fine_cache");
+                    Directory.CreateDirectory(fineCacheDir);
+                    string keepChild = Path.Combine(fineCacheDir, "keep_me.dat");
+                    string sweepChild = Path.Combine(fineCacheDir, "expired.dat");
+                    File.WriteAllBytes(keepChild, new byte[1024]);
+                    File.WriteAllBytes(sweepChild, new byte[2048]);
+                    File.SetLastWriteTimeUtc(keepChild, DateTime.UtcNow.AddDays(-20));
+                    File.SetLastWriteTimeUtc(sweepChild, DateTime.UtcNow.AddDays(-20));
+                    SettingsStore.AddWhitelist(keepChild);
+                    bool containerNotLocked = !SettingsStore.IsWhitelisted(fineCacheDir, protectAncestors: false);
+                    var fineSw = SweepFiles(fineCacheDir, minAgeDays: 3, doApply: true, pruneEmptySubdirs: false);
+                    Assert("v341_child_whitelist_does_not_lock_parent_cache_container",
+                        containerNotLocked && File.Exists(keepChild) && !File.Exists(sweepChild) &&
+                        fineSw.DeletedFiles == 1 && fineSw.SkippedProtected >= 1);
+
+                    // 7. SpaceMapInspectResult honestly flags missing folders and NTFS junctions as Inaccessible (never 0 B / 0 items lie)
+                    var smMissing = InspectTopEntriesDetailed(Path.Combine(sandbox, "does_not_exist_xyz"));
+                    var smJunc = InspectTopEntriesDetailed(juncPath);
+                    Assert("v341_space_map_reports_inaccessible_missing_and_junction_honestly",
+                        smMissing.Inaccessible && !smMissing.Exists && !string.IsNullOrEmpty(smMissing.ErrorMessage) &&
+                        smJunc.Inaccessible && smJunc.IsReparsePoint && !string.IsNullOrEmpty(smJunc.ErrorMessage));
+
+                    // 8. Misspelled/unknown CLI arguments stay in CLI mode and return exit code 2 (never launch GUI!)
+                    Assert("v341_cli_unknown_flag_routes_to_cli_and_returns_exit2",
+                        CliRunner.IsCliInvocation(new[] { "--dryrun" }) &&
+                        CliRunner.IsCliInvocation(new[] { "--unknown-flag" }) &&
+                        !CliRunner.IsCliInvocation(Array.Empty<string>()) &&
+                        !CliRunner.IsCliInvocation(new[] { "--qa-capture", sandbox }) &&
+                        CliRunner.Run(new[] { "--dryrun" }) == 2);
+
+                    // 9. Monotonic cumulative freed vs recycled accounting
+                    SettingsStore.RecordCumulativeTotals(4096, 8192);
+                    SettingsStore.RecordCumulativeTotals(1024, 2048);
+                    var cumTotals = SettingsStore.GetCumulativeTotals();
+                    Assert("v341_cumulative_totals_monotonic_and_separates_recycled",
+                        cumTotals.CumulativeFreedBytes >= 5120 && cumTotals.CumulativeRecycledBytes >= 10240);
+
+                    // 10. Corrupted settings.json triggers Fail-Closed lock, refuses silent overwrite, blocks ExecuteCandidate, and backs up on reset!
+                    File.WriteAllText(isolatedSettingsPath, "{ corrupted_json_without_end", new UTF8Encoding(false));
+                    _ = SettingsStore.ReloadFromDisk();
+                    bool detectedCorrupt = SettingsStore.IsSettingsCorrupted;
+                    bool refusedSilentSave = !SettingsStore.TryUpdateAndSave(s => s.UiTheme = "light", out _);
+                    var blockedWhenCorrupt = ExecuteCandidate(new CleanCandidate
+                    {
+                        Zone = ZoneId.SystemDrives,
+                        Tier = CleanTier.SafeOnline,
+                        ActionType = CleanActionType.SweepExpiredFiles,
+                        Path = Path.Combine(LocalApp, "Temp"),
+                        CanSelect = true
+                    });
+                    bool resetOk = SettingsStore.TryBackupAndResetCorruptedSettings(out var corruptBak, out _);
+                    Assert("v341_corrupted_settings_fail_closed_blocks_execution_and_no_overwrite",
+                        detectedCorrupt && refusedSilentSave &&
+                        blockedWhenCorrupt.Blocked && !blockedWhenCorrupt.Succeeded &&
+                        resetOk && !string.IsNullOrEmpty(corruptBak) && File.Exists(corruptBak) &&
+                        !SettingsStore.IsSettingsCorrupted);
                 }
                 finally
                 {
@@ -2820,6 +3258,16 @@ public static class SafetyGuard
             }
             catch { }
         }
+        } // end EnterIsolatedTestScope
+
+        // Final proof: real %LOCALAPPDATA%\AICleaner\settings.json was NEVER touched by --self-test!
+        bool realSettingsExistedAfter = File.Exists(realSettingsPath);
+        DateTime realSettingsMtimeAfter = realSettingsExistedAfter ? File.GetLastWriteTimeUtc(realSettingsPath) : DateTime.MinValue;
+        long realSettingsLenAfter = realSettingsExistedAfter ? new FileInfo(realSettingsPath).Length : -1;
+        Assert("v341_selftest_never_touches_real_user_settings_json",
+            realSettingsExistedBefore == realSettingsExistedAfter &&
+            realSettingsMtimeBefore == realSettingsMtimeAfter &&
+            realSettingsLenBefore == realSettingsLenAfter);
 
         return (allPass, lines);
     }

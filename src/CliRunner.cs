@@ -11,7 +11,7 @@ namespace AICleaner;
 public static class CliRunner
 {
     public const string SchemaVersion = "1.0";
-    public const string AppVersion = "3.4.0";
+    public const string AppVersion = "3.4.1";
 
     private const uint AttachParentProcess = 0xFFFFFFFF;
 
@@ -28,7 +28,11 @@ public static class CliRunner
     {
         if (args.Length == 0) return false;
         string cmd = args[0].Trim().ToLowerInvariant();
-        return cmd is "--self-test" or "--dry-run" or "--list-zones" or "--help" or "-h";
+        // Only "--qa-capture <dir>" launches the GUI window; every other argument (including misspelled flags)
+        // stays strictly in CLI mode so automation never blocks on an accidental GUI window!
+        if (cmd == "--qa-capture" && args.Length >= 2)
+            return false;
+        return true;
     }
 
     public static int Run(string[] args)
@@ -36,6 +40,7 @@ public static class CliRunner
         EnsureConsoleEncoding();
         try
         {
+            if (args.Length == 0) return 2;
             string cmd = args[0].Trim().ToLowerInvariant();
 
             return cmd switch
@@ -44,7 +49,7 @@ public static class CliRunner
                 "--self-test" => RunSelfTest(args),
                 "--list-zones" => RunListZones(args),
                 "--dry-run" => RunDryRun(args),
-                _ => 2
+                _ => HandleUnknownCommand(args[0])
             };
         }
         catch (Exception ex)
@@ -52,6 +57,12 @@ public static class CliRunner
             WriteError($"CLI runtime error: {ex.Message}");
             return 1;
         }
+    }
+
+    private static int HandleUnknownCommand(string badArg)
+    {
+        WriteError($"Unknown CLI command or flag: '{badArg}'. Run 'AICleaner.exe --help' for valid usage.");
+        return 2;
     }
 
     private static void EnsureConsoleEncoding()
@@ -221,6 +232,7 @@ public static class CliRunner
                         detected = r.IsDetected,
                         status = r.Status.ToString().ToLowerInvariant(),
                         accessDeniedCount = r.AccessDeniedCount,
+                        ioErrorCount = r.IoErrorCount,
                         elapsedMs = r.ElapsedMs,
                         errorMessage = r.ErrorMessage,
                         running = r.ProcessInfo.IsRunning,

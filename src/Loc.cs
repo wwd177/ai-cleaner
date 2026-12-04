@@ -21,7 +21,7 @@ public static class Loc
 
     private static readonly Dictionary<string, string> Zh = new(StringComparer.Ordinal)
     {
-        ["AppTitle"] = "AI 清理助手 v3.4.0 · AI 生态与全盘智能安全维护",
+        ["AppTitle"] = "AI 清理助手 v3.4.1 · AI 生态与全盘智能安全维护",
         ["BrandName"] = "AI 清理助手",
         ["BrandSub"] = "AI 生态 + 全盘 8 专区 · 零干扰维护",
         ["ChooseZone"] = "选择清理 / 诊断专区",
@@ -92,7 +92,7 @@ public static class Loc
 
     private static readonly Dictionary<string, string> En = new(StringComparer.Ordinal)
     {
-        ["AppTitle"] = "AI Cleaner v3.4.0 · AI Ecosystem & Multi-Drive Smart Maintenance",
+        ["AppTitle"] = "AI Cleaner v3.4.1 · AI Ecosystem & Multi-Drive Smart Maintenance",
         ["BrandName"] = "AI Cleaner",
         ["BrandSub"] = "8 AI & Drive Zones · Safe Audit",
         ["ChooseZone"] = "Select Cleanup / Diagnostic Zone",

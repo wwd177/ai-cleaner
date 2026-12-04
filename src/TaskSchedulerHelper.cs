@@ -88,9 +88,15 @@ public static class TaskSchedulerHelper
                 return (false, Loc.IsEnglish ? "Disabled (weekly auto-clean temp >7 days)" : "未启用（每周自动清理 temp >7 天）");
 
             var parts = output.Split('|');
-            string state = parts[0];
-            string rawNext = parts.Length > 1 ? parts[1] : "UNSCHEDULED";
+            string state = parts[0].Trim();
+            string rawNext = parts.Length > 1 ? parts[1].Trim() : "UNSCHEDULED";
             string nextRun = rawNext == "UNSCHEDULED" ? (Loc.IsEnglish ? "Not scheduled" : "未计划") : rawNext;
+            if (state.Equals("Disabled", StringComparison.OrdinalIgnoreCase))
+            {
+                return (false, Loc.IsEnglish
+                    ? $"Disabled in Windows Task Scheduler ({state}) · Click Enable to re-activate"
+                    : $"已禁用 ({state}) · 点击按钮可重新启用每周任务");
+            }
             return (true, Loc.IsEnglish ? $"Enabled ({state}) · Next run: {nextRun}" : $"已启用 ({state}) · 下次运行: {nextRun}");
         }
         catch (Exception ex)

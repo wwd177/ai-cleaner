@@ -1,4 +1,4 @@
-# AI Cleaner for Windows v3.4
+# AI Cleaner for Windows v3.4.1
 
 [简体中文](./README.md) | English
 
@@ -8,7 +8,7 @@
 [![.NET 10](https://img.shields.io/badge/.NET-10%20WPF-2563EB.svg)](https://dotnet.microsoft.com/download/dotnet/10.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-0A7A4E.svg)](./LICENSE)
 
-A native `.NET 10 + WPF` **Dual-Theme Liquid Glass (Glacier Light × Midnight Aurora Dark)** disk maintenance & space diagnostic utility for Windows 10 / 11 AI developers spanning **7 AI ecosystem zones**, featuring an **Interactive Squarified Treemap Space Radar**, **`Ctrl+K` Command Palette**, **Drag-and-Drop Read-Only Folder Analysis**, **Official CLI Command Copy Chips**, **Cleanup Trend Bar Chart**, **Transactional Settings Backup Import/Export**, **Cross-Zone Top-10 Overview**, **instant EN/ZH switching**, **controlled read-only community packs**, and **CLI JSON (`schemaVersion: 1.0`)**.
+A native `.NET 10 + WPF` **Dual-Theme Liquid Glass (Glacier Light × Midnight Aurora Dark)** disk maintenance & space diagnostic utility for Windows 10 / 11 AI developers spanning **8 AI ecosystem & multi-drive zones**, featuring an **Interactive Squarified Treemap Space Radar**, **`Ctrl+K` Command Palette**, **Drag-and-Drop Read-Only Folder Analysis**, **Official CLI Command Copy Chips**, **Cleanup Trend Bar Chart**, **Transactional Settings Backup Import/Export**, **Cross-Zone Top-10 Overview**, **instant EN/ZH switching**, **controlled read-only community packs**, and **CLI JSON (`schemaVersion: 1.0`)**.
 
 ---
 
@@ -19,7 +19,7 @@ A native `.NET 10 + WPF` **Dual-Theme Liquid Glass (Glacier Light × Midnight Au
   - **Yellow Manual Recycle Bin**: Shallow detection of old `.msi`/`.msix`/`.appx` installers and explicitly flagged large `.exe`/`.iso` files in real `Downloads` (never auto-recommended), plus cross-drive marker-gated build outputs (`node_modules`, `.next`, `target`, `obj` with `project.assets.json` — `bin` excluded) inside authorized workspaces; enforces `FOF_WANTNUKEWARNING` to prevent silent permanent-delete fallback.
   - **Orange-Red Caution Alerts (0 Auto-Deletes)**: Live low-space drive alerts, O(1) Win32 metadata probes for `hiberfil.sys` / `pagefile.sys` / `swapfile.sys`, and explicit OS caution items for `WinSxS`, `Windows\Installer`, `ProgramData\Package Cache`, `Windows.old`, `SoftwareDistribution\Download`, and `DeliveryOptimization` with one-click copy of official safe commands.
 - **Interactive All-Drives Sidebar Health Panel**: Lists every local fixed drive (`C:`, `D:`, `E:`, `F:`...) with color-coded health bars — **click any drive row to open its read-only Squarified Treemap immediately**.
-- **Dual-Theme Liquid Glass (`Ctrl+T`), `Ctrl+K` Command Palette, Drag-and-Drop Treemap, History Trend Chart, Transactional Settings Import/Export & 93 Built-In Self-Tests (`--self-test`)**.
+- **v3.4.1 Security Hardening**: Promotes `.gemini\antigravity\scratch` to a permanent hard-protected redline (never auto-deletes user projects/Git repos); fail-closed lock on corrupted `settings.json`; strict schema check blocks importing scan reports as settings backups; GUI single-instance + cross-process atomic partial saves; scrollable zero-truncation bilingual confirmation dialogs; separates permanent freed vs Recycle Bin monotonic totals; whole-directory recycle audits protected descendants & ComfyUI projects; PowerShell scripts enforce GUI whitelist & fail-closed guards; **104 sandbox-isolated built-in self-tests** (zero touch to real user settings or caches).
 
 ---
 
@@ -27,13 +27,14 @@ A native `.NET 10 + WPF` **Dual-Theme Liquid Glass (Glacier Light × Midnight Au
 
 | Zone (`slug`) | Cleanable Targets | Read-Only Radar & Engine Redlines (Never Touched) |
 | :--- | :--- | :--- |
-| **Antigravity** (`antigravity`) | Updater leftovers, runtime caches, crash/client logs, stale brain artifacts, offline Electron/partition caches | `.gemini\antigravity\conversations`, `.gemini\config`, `.env`, auth storage, recent 72h sessions |
+| **Antigravity** (`antigravity`) | Updater leftovers, runtime caches, crash/client logs, stale brain artifacts, offline Electron/partition caches | `.gemini\antigravity\conversations`, `.gemini\antigravity\scratch` (default user projects & Git repos), `.gemini\config`, `.env`, auth storage, recent 72h sessions |
 | **GPT / Codex** (`gpt-codex`) | Custom Codex cache root, validated workspace scratch & stale heavy dirs (Recycle Bin), weekly scheduled task | `%USERPROFILE%\.codex` & SQLite (O(1) telemetry only), MSIX package, `.codex` junctions, `runtimes` |
 | **DeepSeek Harness** (`deepseek-harness`) | Updater leftovers, `.dsh\cache`, legacy backups, >14d attachments (Recycle Bin), offline caches | `.dsh\profiles`, `dsh-runtimes`, `skills` junctions, `sessions`, `.credentials.yaml`, auth storage |
 | **Claude Code** (`claude-code`) | **None (Strict Read-Only, 0 deletable)** | `%USERPROFILE%\.claude` & `.claude.json` (`file-history`, `shell-snapshots`, `projects`, credentials) |
 | **AI Toolchains** (`ai-toolchains`) | Expired `uv` / `pip` / `npm` download caches only (skipping NTFS junctions) | **Read-Only Radar**: `pnpm\store`, `ms-playwright`, `puppeteer`, `huggingface`, `modelscope`, `ollama`, `lm-studio` |
 | **AI IDEs** (`ai-ides`) | Top-level offline Electron caches for Cursor / Windsurf / Trae (per-IDE process locked) | `User`, `state.vscdb`, `workspaceStorage`, extensions, `CachedExtensionVSIXs`, `.cursor`/`.codeium`/`.trae`, auth |
 | **Local AI / VHDX** (`local-ai-ecosystem`) | **None (Strict Read-Only, 0 deletable)** | WSL2 / Docker `ext4.vhdx`, Cline / Roo Code / Continue, ComfyUI, controlled read-only community `packs/` |
+| **C: & All Drives** (`system-drives`) | Hardcoded user-mode caches (`Temp`, `CrashDumps`, `WER`, `D3DSCache`, GPU shaders), Downloads installers & authorized marker-gated build outputs (excludes `bin`) | **Caution Alerts (0 Auto-Deletes)**: `WinSxS`, `Windows\Installer`, `ProgramData\Package Cache`, `Windows.old`, `hiberfil.sys`, `pagefile.sys`, `swapfile.sys`, redirected `%TEMP%` & unconfigured drives |
 
 ---
 

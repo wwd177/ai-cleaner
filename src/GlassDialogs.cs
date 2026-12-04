@@ -335,6 +335,42 @@ public static class GlassDialogs
         };
         leftActions.Children.Add(btnExportCfg);
         leftActions.Children.Add(btnImportCfg);
+        if (SettingsStore.IsSettingsCorrupted)
+        {
+            var btnResetCorrupt = new Button
+            {
+                Content = en ? "Backup & Reset Corrupted Config" : "备份并重置损坏配置",
+                Style = (Style)Application.Current.FindResource("GlassBtn"),
+                Margin = new Thickness(8, 0, 0, 0),
+                Foreground = pal.Frozen(pal.IsDark ? Color.FromRgb(253, 164, 175) : Color.FromRgb(180, 35, 60)),
+                ToolTip = en
+                    ? "Backs up the unreadable settings.json before resetting to clean defaults"
+                    : "先备份无法解析的 settings.json，再恢复默认配置并解除保护锁定"
+            };
+            btnResetCorrupt.Click += (_, _) =>
+            {
+                var confirm = MessageBox.Show(win,
+                    en
+                        ? $"settings.json could not be parsed ({SettingsStore.SettingsLoadError}).\n\nBack up the original file and reset to defaults?"
+                        : $"原 settings.json 无法解析（{SettingsStore.SettingsLoadError}）。\n\n是否先将其备份为 .corrupt.*.bak 再恢复默认配置？",
+                    en ? "Reset Corrupted Config" : "重置损坏配置",
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                if (confirm != MessageBoxResult.Yes) return;
+                if (SettingsStore.TryBackupAndResetCorruptedSettings(out var bakPath, out var resetErr))
+                {
+                    changed = true;
+                    MessageBox.Show(win,
+                        en ? $"Corrupted file backed up to:\n{bakPath}\n\nClean defaults restored." : $"损坏文件已备份至：\n{bakPath}\n\n已恢复默认配置并解除锁定。",
+                        en ? "Reset Complete" : "重置完成", MessageBoxButton.OK, MessageBoxImage.Information);
+                    win.Close();
+                }
+                else
+                {
+                    MessageBox.Show(win, resetErr ?? "Unknown error", en ? "Reset Failed" : "重置失败", MessageBoxButton.OK, MessageBoxImage.Error);
+                }
+            };
+            leftActions.Children.Add(btnResetCorrupt);
+        }
         DockPanel.SetDock(leftActions, Dock.Left);
         footerBar.Children.Add(leftActions);
 
@@ -473,12 +509,9 @@ public static class GlassDialogs
 
         btnRemoveWl.Click += (_, _) =>
         {
+            // Draft-only edit in memory: NEVER persist to disk until the user explicitly clicks Save!
             if (wlList.SelectedItem is string s)
-            {
-                SettingsStore.RemoveWhitelist(s);
                 wlList.Items.Remove(s);
-                changed = true;
-            }
         };
 
         tabs.Items.Add(new TabItem { Header = en ? "Thresholds & Whitelist" : "策略阈值与白名单", Content = tab1Panel });
@@ -674,16 +707,36 @@ public static class GlassDialogs
                 validatedWs.Add(rawWs);
             }
 
-            var fresh = SettingsStore.Load();
-            fresh.TempMinAgeDays = (cmbTempDays.SelectedItem as ComboBoxItem)?.Tag as int? ?? current.TempMinAgeDays;
-            fresh.WorkspaceMinSizeMB = (cmbWsMB.SelectedItem as ComboBoxItem)?.Tag as int? ?? current.WorkspaceMinSizeMB;
-            fresh.WorkspaceMinAgeDays = (cmbWsDays.SelectedItem as ComboBoxItem)?.Tag as int? ?? current.WorkspaceMinAgeDays;
-            fresh.EnableTrayLowSpaceAlert = chkTray.IsChecked == true;
-            fresh.LowSpaceAlertThresholdGB = (cmbTrayGb.SelectedItem as ComboBoxItem)?.Tag as int? ?? current.LowSpaceAlertThresholdGB;
-            fresh.CustomCodexCacheRoot = cacheRoot;
-            fresh.ExtraWorkspaceRoots = validatedWs;
-            fresh.ExtraProtectedSubtrees = protList.Items.Cast<string>().ToList();
-            SettingsStore.Save(fresh);
+            int nextTempDays = (cmbTempDays.SelectedItem as ComboBoxItem)?.Tag as int? ?? current.TempMinAgeDays;
+            int nextWsMB = (cmbWsMB.SelectedItem as ComboBoxItem)?.Tag as int? ?? current.WorkspaceMinSizeMB;
+            int nextWsDays = (cmbWsDays.SelectedItem as ComboBoxItem)?.Tag as int? ?? current.WorkspaceMinAgeDays;
+            bool nextTray = chkTray.IsChecked == true;
+            int nextTrayGb = (cmbTrayGb.SelectedItem as ComboBoxItem)?.Tag as int? ?? current.LowSpaceAlertThresholdGB;
+            var nextProt = protList.Items.Cast<string>().ToList();
+            var nextWl = wlList.Items.Cast<string>().ToList();
+
+            bool ok = SettingsStore.TryUpdateAndSave(fresh =>
+            {
+                fresh.TempMinAgeDays = nextTempDays;
+                fresh.WorkspaceMinSizeMB = nextWsMB;
+                fresh.WorkspaceMinAgeDays = nextWsDays;
+                fresh.EnableTrayLowSpaceAlert = nextTray;
+                fresh.LowSpaceAlertThresholdGB = nextTrayGb;
+                fresh.CustomCodexCacheRoot = cacheRoot;
+                fresh.ExtraWorkspaceRoots = validatedWs;
+                fresh.ExtraProtectedSubtrees = nextProt;
+                fresh.WhitelistedPaths = nextWl;
+            }, out var saveErr);
+
+            if (!ok)
+            {
+                MessageBox.Show(win,
+                    saveErr ?? (en
+                        ? "Cannot save while settings.json is corrupted. Import a backup or click 'Backup & Reset Corrupted Config' first."
+                        : "当前 settings.json 处于损坏保护状态，无法直接覆盖保存。请先导入备份或点击「备份并重置损坏配置」。"),
+                    en ? "Save Blocked" : "保存受保护拦截", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
             changed = true;
             win.Close();
         };
@@ -693,11 +746,12 @@ public static class GlassDialogs
         return changed;
     }
 
-    /// <summary>Cross-Zone Overview Dashboard & Top-10 Space Heavyweights leaderboard (Dual-Theme).</summary>
+    /// <summary>Cross-Zone Overview Dashboard & Top-10 Space Heavyweights leaderboard (Dual-Theme, live-refreshes after whitelist edits).</summary>
     public static void ShowCrossZoneOverviewDialog(
         Window owner,
         Dictionary<ZoneId, ZoneScanReport> reports,
-        Action<ZoneId> onJumpToZone)
+        Action<ZoneId> onJumpToZone,
+        Func<ZoneId, Task>? onWhitelistChangedRefreshZone = null)
     {
         bool en = Loc.IsEnglish;
         var pal = ThemeManager.CurrentPalette;
@@ -717,12 +771,6 @@ public static class GlassDialogs
 
         var root = new DockPanel { Margin = new Thickness(18) };
 
-        long sumSafe = reports.Values.Sum(r => r.SafeOnlineBytes);
-        long sumRec = reports.Values.Sum(r => r.RecycleCandidateBytes);
-        long sumOff = reports.Values.Sum(r => r.OfflineCacheBytes);
-        long sumDiag = reports.Values.Sum(r => r.DiagnosticBytes);
-        int detectedCnt = ZoneCatalog.All.Count(z => reports.TryGetValue(z.Id, out var rep) ? rep.IsDetected : z.DetectInstalled());
-
         var headerBar = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
         var titleBlock = new StackPanel();
         titleBlock.Children.Add(new TextBlock
@@ -732,15 +780,13 @@ public static class GlassDialogs
             FontWeight = FontWeights.Bold,
             Foreground = pal.Frozen(pal.InkPrimary)
         });
-        titleBlock.Children.Add(new TextBlock
+        var txtHeaderSub = new TextBlock
         {
-            Text = en
-                ? $"Audited {reports.Count}/{ZoneCatalog.All.Count} zones ({detectedCnt} installed). Click any zone tile to switch or double-click Top 10 items to open Explorer."
-                : $"已汇总 {reports.Count}/{ZoneCatalog.All.Count} 个生态专区（本机检测到 {detectedCnt} 个）；单击专区卡片直达对应区，双击 Top 10 大户打开目录。",
             FontSize = 12,
             Foreground = pal.Frozen(pal.InkSecondary),
             Margin = new Thickness(0, 3, 0, 0)
-        });
+        };
+        titleBlock.Children.Add(txtHeaderSub);
         headerBar.Children.Add(titleBlock);
         DockPanel.SetDock(headerBar, Dock.Top);
         root.Children.Add(headerBar);
@@ -752,7 +798,7 @@ public static class GlassDialogs
             kpiGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         }
 
-        Border MakeOverviewKpi(string label, string val, string sub, Color borderCol, Color inkCol)
+        (Border Card, TextBlock ValueBlock) MakeOverviewKpi(string label, string sub, Color borderCol, Color inkCol)
         {
             var b = new Border
             {
@@ -764,19 +810,20 @@ public static class GlassDialogs
             };
             var sp = new StackPanel();
             sp.Children.Add(new TextBlock { Text = label, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = pal.Frozen(inkCol) });
-            sp.Children.Add(new TextBlock { Text = val, FontSize = 21, FontWeight = FontWeights.Bold, Foreground = pal.Frozen(pal.InkPrimary), Margin = new Thickness(0, 4, 0, 2) });
+            var valTxt = new TextBlock { Text = "0 B", FontSize = 21, FontWeight = FontWeights.Bold, Foreground = pal.Frozen(pal.InkPrimary), Margin = new Thickness(0, 4, 0, 2) };
+            sp.Children.Add(valTxt);
             sp.Children.Add(new TextBlock { Text = sub, FontSize = 11, Foreground = pal.Frozen(pal.InkMuted) });
             b.Child = sp;
-            return b;
+            return (b, valTxt);
         }
 
-        var c1 = MakeOverviewKpi(en ? "Green · Safe Online" : "全区绿区 · 在线可清", CleanCandidate.FormatBytes(sumSafe), en ? "Cleanable while running" : "应用运行中可立即释放",
+        var (c1, txtValSafe) = MakeOverviewKpi(en ? "Green · Safe Online" : "全区绿区 · 在线可清", en ? "Cleanable while running" : "应用运行中可立即释放",
             pal.IsDark ? Color.FromRgb(29, 92, 75) : Color.FromRgb(178, 228, 205), pal.IsDark ? Color.FromRgb(52, 211, 153) : Color.FromRgb(10, 122, 78));
-        var c2 = MakeOverviewKpi(en ? "Yellow · Recycle Bin" : "全区黄区 · 回收站候选", CleanCandidate.FormatBytes(sumRec), en ? "Reversible via Recycle Bin" : "移入回收站可随时还原",
+        var (c2, txtValRec) = MakeOverviewKpi(en ? "Yellow · Recycle Bin" : "全区黄区 · 回收站候选", en ? "Reversible via Recycle Bin" : "移入回收站可随时还原",
             pal.IsDark ? Color.FromRgb(107, 78, 26) : Color.FromRgb(240, 219, 174), pal.IsDark ? Color.FromRgb(251, 191, 36) : Color.FromRgb(166, 94, 4));
-        var c3 = MakeOverviewKpi(en ? "Blue · Offline Caches" : "全区蓝区 · 离线缓存", CleanCandidate.FormatBytes(sumOff), en ? "Cleanable after app exit" : "退出对应应用后可安全清理",
+        var (c3, txtValOff) = MakeOverviewKpi(en ? "Blue · Offline Caches" : "全区蓝区 · 离线缓存", en ? "Cleanable after app exit" : "退出对应应用后可安全清理",
             pal.IsDark ? Color.FromRgb(54, 66, 138) : Color.FromRgb(196, 209, 249), pal.IsDark ? Color.FromRgb(165, 180, 252) : Color.FromRgb(67, 56, 202));
-        var c4 = MakeOverviewKpi(en ? "Read-Only Radar" : "全区只读诊断雷达", CleanCandidate.FormatBytes(sumDiag), en ? "Diagnostic only (0 auto-delete)" : "仅盘点透视，不计入可释放量",
+        var (c4, txtValDiag) = MakeOverviewKpi(en ? "Read-Only Radar" : "全区只读诊断雷达", en ? "Diagnostic only (0 auto-delete)" : "仅盘点透视，不计入可释放量",
             pal.IsDark ? Color.FromRgb(26, 98, 96) : Color.FromRgb(153, 224, 220), pal.IsDark ? Color.FromRgb(94, 234, 212) : Color.FromRgb(15, 118, 110));
         Grid.SetColumn(c1, 0); Grid.SetColumn(c2, 2); Grid.SetColumn(c3, 4); Grid.SetColumn(c4, 6);
         kpiGrid.Children.Add(c1); kpiGrid.Children.Add(c2); kpiGrid.Children.Add(c3); kpiGrid.Children.Add(c4);
@@ -784,88 +831,109 @@ public static class GlassDialogs
         root.Children.Add(kpiGrid);
 
         var zoneWrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
-        foreach (var def in ZoneCatalog.All)
-        {
-            reports.TryGetValue(def.Id, out var rep);
-            long cleanable = rep == null ? 0 : (rep.SafeOnlineBytes + rep.RecycleCandidateBytes + rep.CleanableOfflineCacheBytes);
-            long diag = rep?.DiagnosticBytes ?? 0;
-
-            var tile = new Border
-            {
-                Width = 216,
-                Margin = new Thickness(0, 0, 8, 8),
-                Padding = new Thickness(11, 8, 11, 8),
-                CornerRadius = new CornerRadius(10),
-                Background = pal.Frozen(pal.CardBg),
-                BorderBrush = pal.Frozen(pal.CardBorder),
-                BorderThickness = new Thickness(1),
-                Cursor = System.Windows.Input.Cursors.Hand
-            };
-            var sp = new StackPanel();
-            sp.Children.Add(new TextBlock
-            {
-                Text = def.LocalizedShortName,
-                FontSize = 12.5,
-                FontWeight = FontWeights.Bold,
-                Foreground = pal.Frozen(pal.InkPrimary),
-                TextTrimming = TextTrimming.CharacterEllipsis
-            });
-            string statLine = def.IsReadOnlyZone
-                ? (en ? $"Read-Only: {CleanCandidate.FormatBytes(diag)}" : $"只读盘点：{CleanCandidate.FormatBytes(diag)}")
-                : (en ? $"Clean: {CleanCandidate.FormatBytes(cleanable)} · Radar: {CleanCandidate.FormatBytes(diag)}"
-                      : $"可清 {CleanCandidate.FormatBytes(cleanable)} · 雷达 {CleanCandidate.FormatBytes(diag)}");
-            sp.Children.Add(new TextBlock
-            {
-                Text = statLine,
-                FontSize = 11,
-                Foreground = pal.Frozen(pal.InkSecondary),
-                Margin = new Thickness(0, 3, 0, 0),
-                TextTrimming = TextTrimming.CharacterEllipsis
-            });
-            tile.Child = sp;
-            var targetZone = def.Id;
-            tile.MouseLeftButtonUp += (_, _) =>
-            {
-                onJumpToZone(targetZone);
-                win.Close();
-            };
-            zoneWrap.Children.Add(tile);
-        }
         DockPanel.SetDock(zoneWrap, Dock.Top);
         root.Children.Add(zoneWrap);
 
-        var seenTopPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var topItems = reports.Values
-            .SelectMany(r => r.Candidates.Where(c => c.SizeBytes > 0).Select(c => (Report: r, Cand: c)))
-            .OrderByDescending(x => x.Cand.SizeBytes)
-            .Where(x =>
-            {
-                string key = SafetyGuard.TryNormalizePath(x.Cand.Path, out var norm) ? norm : x.Cand.StableKey;
-                return seenTopPaths.Add(key);
-            })
-            .Take(10)
-            .Select((x, idx) => new DashboardTopItem
-            {
-                Rank = idx + 1,
-                Zone = x.Cand.Zone,
-                ZoneShortName = ZoneCatalog.Get(x.Cand.Zone).LocalizedShortName,
-                Title = x.Cand.Title,
-                Path = x.Cand.Path,
-                TierBadge = x.Cand.TierBadge,
-                SizeBytes = x.Cand.SizeBytes,
-                IsReadOnlyDiagnostic = x.Cand.IsReadOnlyDiagnostic,
-                CanCleanNow = x.Cand.CanSelect && !x.Cand.IsReadOnlyDiagnostic
-            })
-            .ToList();
-
         var grid = CreateThemedDataGrid(pal, 36);
-        grid.ItemsSource = topItems;
         grid.Columns.Add(new DataGridTextColumn { Header = "#", Binding = new System.Windows.Data.Binding("Rank"), Width = 38 });
         grid.Columns.Add(new DataGridTextColumn { Header = en ? "Zone" : "所属专区", Binding = new System.Windows.Data.Binding("ZoneShortName"), Width = 132 });
         grid.Columns.Add(new DataGridTextColumn { Header = en ? "Tier" : "分级", Binding = new System.Windows.Data.Binding("TierBadge"), Width = 118 });
         grid.Columns.Add(new DataGridTextColumn { Header = en ? "Item" : "Top 10 空间大户项目", Binding = new System.Windows.Data.Binding("Title"), Width = new DataGridLength(1.6, DataGridLengthUnitType.Star) });
         grid.Columns.Add(new DataGridTextColumn { Header = en ? "Size" : "体积", Binding = new System.Windows.Data.Binding("SizeText"), Width = 92 });
         grid.Columns.Add(new DataGridTextColumn { Header = en ? "Mode" : "状态", Binding = new System.Windows.Data.Binding("CleanStatusLabel"), Width = 84 });
+
+        void RefreshOverviewData()
+        {
+            long sumSafe = reports.Values.Sum(r => r.SafeOnlineBytes);
+            long sumRec = reports.Values.Sum(r => r.RecycleCandidateBytes);
+            long sumOff = reports.Values.Sum(r => r.OfflineCacheBytes);
+            long sumDiag = reports.Values.Sum(r => r.DiagnosticBytes);
+            int detectedCnt = ZoneCatalog.All.Count(z => reports.TryGetValue(z.Id, out var rep) ? rep.IsDetected : z.DetectInstalled());
+
+            txtHeaderSub.Text = en
+                ? $"Audited {reports.Count}/{ZoneCatalog.All.Count} zones ({detectedCnt} installed). Click any zone tile to switch or double-click Top 10 items to open Explorer."
+                : $"已汇总 {reports.Count}/{ZoneCatalog.All.Count} 个生态专区（本机检测到 {detectedCnt} 个）；单击专区卡片直达对应区，双击 Top 10 大户打开目录。";
+            txtValSafe.Text = CleanCandidate.FormatBytes(sumSafe);
+            txtValRec.Text = CleanCandidate.FormatBytes(sumRec);
+            txtValOff.Text = CleanCandidate.FormatBytes(sumOff);
+            txtValDiag.Text = CleanCandidate.FormatBytes(sumDiag);
+
+            zoneWrap.Children.Clear();
+            foreach (var def in ZoneCatalog.All)
+            {
+                reports.TryGetValue(def.Id, out var rep);
+                long cleanable = rep == null ? 0 : (rep.SafeOnlineBytes + rep.RecycleCandidateBytes + rep.CleanableOfflineCacheBytes);
+                long diag = rep?.DiagnosticBytes ?? 0;
+
+                var tile = new Border
+                {
+                    Width = 216,
+                    Margin = new Thickness(0, 0, 8, 8),
+                    Padding = new Thickness(11, 8, 11, 8),
+                    CornerRadius = new CornerRadius(10),
+                    Background = pal.Frozen(pal.CardBg),
+                    BorderBrush = pal.Frozen(pal.CardBorder),
+                    BorderThickness = new Thickness(1),
+                    Cursor = System.Windows.Input.Cursors.Hand
+                };
+                var sp = new StackPanel();
+                sp.Children.Add(new TextBlock
+                {
+                    Text = def.LocalizedShortName,
+                    FontSize = 12.5,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = pal.Frozen(pal.InkPrimary),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                string statLine = def.IsReadOnlyZone
+                    ? (en ? $"Read-Only: {CleanCandidate.FormatBytes(diag)}" : $"只读盘点：{CleanCandidate.FormatBytes(diag)}")
+                    : (en ? $"Clean: {CleanCandidate.FormatBytes(cleanable)} · Radar: {CleanCandidate.FormatBytes(diag)}"
+                          : $"可清 {CleanCandidate.FormatBytes(cleanable)} · 雷达 {CleanCandidate.FormatBytes(diag)}");
+                sp.Children.Add(new TextBlock
+                {
+                    Text = statLine,
+                    FontSize = 11,
+                    Foreground = pal.Frozen(pal.InkSecondary),
+                    Margin = new Thickness(0, 3, 0, 0),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                tile.Child = sp;
+                var targetZone = def.Id;
+                tile.MouseLeftButtonUp += (_, _) =>
+                {
+                    onJumpToZone(targetZone);
+                    win.Close();
+                };
+                zoneWrap.Children.Add(tile);
+            }
+
+            var seenTopPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var topItems = reports.Values
+                .SelectMany(r => r.Candidates.Where(c => c.SizeBytes > 0).Select(c => (Report: r, Cand: c)))
+                .OrderByDescending(x => x.Cand.SizeBytes)
+                .Where(x =>
+                {
+                    string key = SafetyGuard.TryNormalizePath(x.Cand.Path, out var norm) ? norm : x.Cand.StableKey;
+                    return seenTopPaths.Add(key);
+                })
+                .Take(10)
+                .Select((x, idx) => new DashboardTopItem
+                {
+                    Rank = idx + 1,
+                    Zone = x.Cand.Zone,
+                    ZoneShortName = ZoneCatalog.Get(x.Cand.Zone).LocalizedShortName,
+                    Title = x.Cand.Title,
+                    Path = x.Cand.Path,
+                    TierBadge = x.Cand.TierBadge,
+                    SizeBytes = x.Cand.SizeBytes,
+                    IsReadOnlyDiagnostic = x.Cand.IsReadOnlyDiagnostic,
+                    CanCleanNow = x.Cand.CanSelect && !x.Cand.IsReadOnlyDiagnostic
+                })
+                .ToList();
+            grid.ItemsSource = topItems;
+        }
+
+        RefreshOverviewData();
 
         grid.MouseDoubleClick += (_, _) =>
         {
@@ -889,10 +957,24 @@ public static class GlassDialogs
         {
             if (grid.SelectedItem is DashboardTopItem it) { onJumpToZone(it.Zone); win.Close(); }
         };
-        btnRadar.Click += (_, _) =>
+        btnRadar.Click += async (_, _) =>
         {
             if (grid.SelectedItem is DashboardTopItem it && (Directory.Exists(it.Path) || File.Exists(it.Path)))
-                ShowSpaceMapDialog(win, it.Path, it.Title, startInTreemap: true);
+            {
+                if (SafetyGuard.HasReparsePointInChain(it.Path))
+                {
+                    MessageBox.Show(win,
+                        en ? "This item is an NTFS junction/reparse point; Space Radar will not traverse junctions." : "该项目为 NTFS 目录联接/符号链接，空间雷达按安全规则禁止穿越枚举。",
+                        en ? "Safety Guard" : "联接安全保护", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+                if (ShowSpaceMapDialog(win, it.Path, it.Title, startInTreemap: true) && onWhitelistChangedRefreshZone != null)
+                {
+                    txtHeaderSub.Text = en ? "Whitelist updated — refreshing zone totals..." : "白名单已更新，正在同步刷新最新可清理数据...";
+                    await onWhitelistChangedRefreshZone(it.Zone);
+                    RefreshOverviewData();
+                }
+            }
         };
         btnPacks.Click += (_, _) =>
         {
@@ -1245,22 +1327,41 @@ public static class GlassDialogs
             try
             {
                 var sw = Stopwatch.StartNew();
-                var (totalBytes, entries) = await Task.Run(() => SafetyGuard.InspectTopEntries(path, 50, ct), ct);
+                var res = await Task.Run(() => SafetyGuard.InspectTopEntriesDetailed(path, 50, ct), ct);
                 sw.Stop();
                 if (isClosed || mySeq != navSeq) return;
 
-                grid.ItemsSource = entries;
-                treemap.SetData(entries, totalBytes);
-                txtSummary.Text = en
-                    ? $"Visible total {CleanCandidate.FormatBytes(totalBytes)} · Top {entries.Count} items · {sw.ElapsedMilliseconds} ms (100% read-only)"
-                    : $"当前目录可见总计 {CleanCandidate.FormatBytes(totalBytes)} · 展示 Top {entries.Count} 项 · 耗时 {sw.ElapsedMilliseconds} ms（100% 只读）";
-                UpdateHoverBanner(null);
+                grid.ItemsSource = res.Entries;
+                treemap.SetData(res.Entries, res.TotalBytes);
+
+                if (res.Inaccessible)
+                {
+                    txtSummary.Foreground = pal.Frozen(pal.IsDark ? Color.FromRgb(253, 164, 175) : Color.FromRgb(180, 35, 60));
+                    txtSummary.Text = res.ErrorMessage ?? (en ? "Directory cannot be accessed." : "目录无法访问或权限受限。");
+                    txtHoverDetail.Text = txtSummary.Text;
+                }
+                else
+                {
+                    txtSummary.Foreground = pal.Frozen(pal.InkSecondary);
+                    string warn = (res.AccessDeniedCount > 0 || res.IoErrorCount > 0)
+                        ? (en
+                            ? $" [Restricted: {res.AccessDeniedCount}, I/O errors: {res.IoErrorCount}]"
+                            : $" [部分子目录受限: {res.AccessDeniedCount} / 读取错误: {res.IoErrorCount}]")
+                        : "";
+                    txtSummary.Text = en
+                        ? $"Visible total {CleanCandidate.FormatBytes(res.TotalBytes)} · Top {res.Entries.Count} items · {sw.ElapsedMilliseconds} ms (100% read-only){warn}"
+                        : $"当前目录可见总计 {CleanCandidate.FormatBytes(res.TotalBytes)} · 展示 Top {res.Entries.Count} 项 · 耗时 {sw.ElapsedMilliseconds} ms（100% 只读）{warn}";
+                    UpdateHoverBanner(null);
+                }
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 if (!isClosed && mySeq == navSeq)
+                {
+                    txtSummary.Foreground = pal.Frozen(pal.IsDark ? Color.FromRgb(253, 164, 175) : Color.FromRgb(180, 35, 60));
                     txtSummary.Text = en ? $"Directory access restricted: {ex.Message}" : $"目录读取受限：{ex.Message}";
+                }
             }
         }
 
@@ -1268,7 +1369,15 @@ public static class GlassDialogs
         treemap.SelectedChanged += entry =>
         {
             activeSelected = entry;
-            if (entry != null) grid.SelectedItem = entry;
+            if (entry != null)
+            {
+                grid.SelectedItem = entry;
+            }
+            else
+            {
+                // Clearing grid selection guarantees clicking synthetic "Other smaller items" NEVER acts on a previously selected folder!
+                grid.SelectedItem = null;
+            }
             UpdateHoverBanner(entry);
         };
         treemap.DrillDownRequested += async entry =>
@@ -1447,6 +1556,218 @@ public static class GlassDialogs
         }
         cmb.SelectedIndex = selIdx;
         return cmb;
+    }
+
+    /// <summary>
+    /// Full, scrollable, zero-truncation bilingual confirmation dialog for both single-zone and cross-zone cleanups.
+    /// Explicitly highlights any checked items currently hidden by active filters/search before execution!
+    /// </summary>
+    public static bool ShowCleanConfirmDialog(
+        Window owner,
+        string dialogTitle,
+        string introText,
+        string safetyPromise,
+        IReadOnlyList<(string ZoneName, CleanCandidate Item, bool IsHiddenByFilter)> entries,
+        int hiddenCount)
+    {
+        bool en = Loc.IsEnglish;
+        var pal = ThemeManager.CurrentPalette;
+        bool confirmed = false;
+
+        var win = new Window
+        {
+            Title = dialogTitle,
+            Owner = owner,
+            Width = 800,
+            Height = 560,
+            MinWidth = 640,
+            MinHeight = 420,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = pal.CreateDialogBackground(),
+            FontFamily = new FontFamily("Microsoft YaHei UI"),
+            Foreground = pal.Frozen(pal.InkPrimary),
+            ResizeMode = ResizeMode.CanResizeWithGrip
+        };
+        ThemeManager.AttachWindowChrome(win);
+
+        var root = new DockPanel { Margin = new Thickness(18) };
+
+        var header = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
+        header.Children.Add(new TextBlock
+        {
+            Text = dialogTitle,
+            FontSize = 18,
+            FontWeight = FontWeights.Bold,
+            Foreground = pal.Frozen(pal.InkPrimary)
+        });
+        header.Children.Add(new TextBlock
+        {
+            Text = introText,
+            FontSize = 12.5,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = pal.Frozen(pal.InkSecondary),
+            Margin = new Thickness(0, 4, 0, 0)
+        });
+
+        if (hiddenCount > 0)
+        {
+            var warnBorder = new Border
+            {
+                Background = pal.Frozen(pal.IsDark ? Color.FromRgb(74, 34, 24) : Color.FromRgb(255, 243, 224)),
+                BorderBrush = pal.Frozen(pal.IsDark ? Color.FromRgb(234, 88, 12) : Color.FromRgb(245, 158, 11)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 7, 10, 7),
+                Margin = new Thickness(0, 8, 0, 0)
+            };
+            warnBorder.Child = new TextBlock
+            {
+                Text = en
+                    ? $"Warning: {hiddenCount} selected item(s) are currently hidden by your active filter/search. All {entries.Count} items are listed in full below — review carefully before confirming."
+                    : $"注意：其中 {hiddenCount} 项当前处于筛选/搜索隐藏状态，下方已无截断列出全部 {entries.Count} 项清单，请逐一核对后再确认。",
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = pal.Frozen(pal.IsDark ? Color.FromRgb(253, 186, 116) : Color.FromRgb(180, 83, 9))
+            };
+            header.Children.Add(warnBorder);
+        }
+
+        DockPanel.SetDock(header, Dock.Top);
+        root.Children.Add(header);
+
+        var footer = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+        var promiseBorder = new Border
+        {
+            Background = pal.Frozen(pal.CardBg),
+            BorderBrush = pal.Frozen(pal.CardBorder),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 7, 10, 7),
+            Margin = new Thickness(0, 0, 0, 10)
+        };
+        promiseBorder.Child = new TextBlock
+        {
+            Text = safetyPromise,
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = pal.Frozen(pal.InkSecondary)
+        };
+        footer.Children.Add(promiseBorder);
+
+        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var btnCancel = new Button
+        {
+            Content = en ? "Cancel" : "取消",
+            Style = (Style)Application.Current.FindResource("GlassBtn"),
+            MinWidth = 96,
+            Margin = new Thickness(0, 0, 10, 0),
+            IsCancel = true
+        };
+        btnCancel.Click += (_, _) => win.Close();
+
+        var btnConfirm = new Button
+        {
+            Content = en ? $"Confirm Cleanup ({entries.Count})" : $"确认执行清理（共 {entries.Count} 项）",
+            Style = (Style)Application.Current.FindResource("PrimaryGlassBtn"),
+            MinWidth = 156
+        };
+        btnConfirm.Click += (_, _) =>
+        {
+            confirmed = true;
+            win.Close();
+        };
+        btnRow.Children.Add(btnCancel);
+        btnRow.Children.Add(btnConfirm);
+        footer.Children.Add(btnRow);
+        DockPanel.SetDock(footer, Dock.Bottom);
+        root.Children.Add(footer);
+
+        // Scrollable full item list — ZERO truncation!
+        var listBorder = new Border
+        {
+            Background = pal.Frozen(pal.CardBg),
+            BorderBrush = pal.Frozen(pal.CardBorder),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(6)
+        };
+        var sv = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        var itemsStack = new StackPanel();
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var (zName, it, hidden) = entries[i];
+            var rowCard = new Border
+            {
+                Background = pal.Frozen(hidden
+                    ? (pal.IsDark ? Color.FromRgb(64, 38, 22) : Color.FromRgb(255, 248, 232))
+                    : (i % 2 == 0
+                        ? (pal.IsDark ? Color.FromRgb(22, 34, 58) : Color.FromRgb(245, 249, 255))
+                        : pal.CardBg)),
+                BorderBrush = pal.Frozen(pal.CardBorder),
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Padding = new Thickness(10, 8, 10, 8)
+            };
+            var sp = new StackPanel();
+            var topLine = new DockPanel();
+            var sizeTxt = new TextBlock
+            {
+                Text = it.SizeText,
+                FontWeight = FontWeights.Bold,
+                FontSize = 12.5,
+                Foreground = pal.Frozen(pal.InkPrimary),
+                Margin = new Thickness(10, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(sizeTxt, Dock.Right);
+            topLine.Children.Add(sizeTxt);
+
+            string hiddenTag = hidden ? (en ? " [Hidden by Filter]" : " [当前筛选隐藏]") : "";
+            string titleLine = $"{i + 1}. [{zName}] [{it.TierBadge}] {it.Title}{hiddenTag}";
+            topLine.Children.Add(new TextBlock
+            {
+                Text = titleLine,
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 12.5,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = pal.Frozen(pal.InkPrimary)
+            });
+            sp.Children.Add(topLine);
+
+            sp.Children.Add(new TextBlock
+            {
+                Text = it.Path,
+                FontSize = 11,
+                FontFamily = new FontFamily("Consolas"),
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = pal.Frozen(pal.InkMuted),
+                Margin = new Thickness(0, 2, 0, 2)
+            });
+
+            string modeHint = it.ActionType is CleanActionType.RecycleDirectoryOrFile or CleanActionType.RecycleExpiredChildren or CleanActionType.RecycleBatchDirectories
+                ? (en ? "Action: Move to Windows Recycle Bin (reversible; space freed after emptying Recycle Bin)" : "方式：移入 Windows 回收站（可撤销；清空回收站后释放磁盘空间）")
+                : (en ? "Action: Permanently delete expired unlocked cache files (auto-rebuilt by apps)" : "方式：直接永久删除超期未占用缓存文件（应用自动重建）");
+            sp.Children.Add(new TextBlock
+            {
+                Text = modeHint,
+                FontSize = 11,
+                Foreground = pal.Frozen(pal.InkSecondary)
+            });
+
+            rowCard.Child = sp;
+            itemsStack.Children.Add(rowCard);
+        }
+        sv.Content = itemsStack;
+        listBorder.Child = sv;
+        root.Children.Add(listBorder);
+
+        win.Content = root;
+        win.ShowDialog();
+        return confirmed;
     }
 
     private static StackPanel MakeLabeledField(string label, UIElement ctrl, int col, ThemePalette pal)

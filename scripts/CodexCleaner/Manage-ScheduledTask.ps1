@@ -92,11 +92,34 @@ function Uninstall-CleanupTask {
 }
 
 function Invoke-DryRunTest {
-    Write-Host '以完全一致的定时任务目标执行只读预览 (Dry-Run)...' -ForegroundColor Cyan
-    if (-not [string]::IsNullOrWhiteSpace($TempRoot)) {
-        & $CleanerPath -Mode ScheduledTemp -TempMinAgeDays $TempMinAgeDays -TempRoot $TempRoot
+    $effectiveDays = $TempMinAgeDays
+    $effectiveRoot = $TempRoot
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($task -and $task.Actions) {
+        $act = $task.Actions | Select-Object -First 1
+        $rawArgs = [string]$act.Arguments
+        Write-Host ("正在按已注册计划任务 [$TaskName] 的实际参数执行只读预览 (状态=$($task.State))...") -ForegroundColor Cyan
+        Write-Host ("  任务注册参数: $rawArgs") -ForegroundColor DarkGray
+        if ($rawArgs -match '-TempMinAgeDays\s+(\d+)') {
+            $effectiveDays = [int]$Matches[1]
+        }
+        if ($rawArgs -match '-TempRoot\s+"([^"]+)"') {
+            $effectiveRoot = $Matches[1]
+        } elseif ($rawArgs -match "-TempRoot\s+'([^']+)'") {
+            $effectiveRoot = $Matches[1]
+        } elseif ($rawArgs -match '-TempRoot\s+([^\s]+)') {
+            $effectiveRoot = $Matches[1]
+        } else {
+            $effectiveRoot = ''
+        }
     } else {
-        & $CleanerPath -Mode ScheduledTemp -TempMinAgeDays $TempMinAgeDays
+        Write-Host ("当前尚未注册计划任务 [$TaskName]，以下按拟注册参数执行只读预览 (Dry-Run)...") -ForegroundColor Yellow
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($effectiveRoot)) {
+        & $CleanerPath -Mode ScheduledTemp -TempMinAgeDays $effectiveDays -TempRoot $effectiveRoot
+    } else {
+        & $CleanerPath -Mode ScheduledTemp -TempMinAgeDays $effectiveDays
     }
 }
 

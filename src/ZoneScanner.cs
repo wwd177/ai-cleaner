@@ -40,7 +40,7 @@ public static class ZoneScanner
             report.IsDetected = def.DetectInstalled() || report.Candidates.Count > 0;
             report.Status = ct.IsCancellationRequested
                 ? ScanStatus.Cancelled
-                : (report.AccessDeniedCount > 0 ? ScanStatus.Partial : ScanStatus.Ok);
+                : ((report.AccessDeniedCount > 0 || report.IoErrorCount > 0) ? ScanStatus.Partial : ScanStatus.Ok);
             return report;
         }
         catch (OperationCanceledException)
@@ -76,15 +76,17 @@ public static class ZoneScanner
         var list = report.Candidates;
         int tempDays = settings.TempMinAgeDays;
 
-        // 1. Safe Online: Updater pending installer residual
+        // 1. Safe Online: Updater pending installer residual (exact 1:1 preview matching RecycleExpiredChildren minAgeDays=1)
         string updaterPending = Path.Combine(LocalApp, @"antigravity-updater\pending");
         if (Directory.Exists(updaterPending))
         {
-            var st = SafetyGuard.MeasureDirectory(updaterPending, ct);
-            report.AccessDeniedCount += st.AccessDeniedCount;
-            if (st.TotalBytes > 0)
+            var swUp = SafetyGuard.MeasureRecycleExpiredChildrenPreview(updaterPending, minAgeDays: 1, ct);
+            report.AccessDeniedCount += swUp.AccessDeniedCount;
+            report.IoErrorCount += swUp.IoErrorCount;
+            if (swUp.EligibleBytes > 0)
             {
-                bool wl = SettingsStore.IsWhitelisted(updaterPending);
+                bool wl = SettingsStore.IsWhitelisted(updaterPending, protectAncestors: false);
+                string extra = swUp.SkippedRecent > 0 ? $"（自动保留近 1 天 {swUp.SkippedRecent} 项）" : "";
                 list.Add(new CleanCandidate
                 {
                     Zone = ZoneId.Antigravity,
@@ -93,21 +95,22 @@ public static class ZoneScanner
                     Title = "旧版更新安装包残留 (antigravity-updater/pending)",
                     Category = "更新器残留",
                     Path = updaterPending,
-                    SizeBytes = st.TotalBytes,
-                    FileCount = st.FileCount,
-                    JunctionCount = st.JunctionCount,
-                    NewestWriteLocal = st.NewestWriteUtc.ToLocalTime(),
+                    SizeBytes = swUp.EligibleBytes,
+                    FileCount = swUp.EligibleFiles,
+                    JunctionCount = swUp.SkippedJunctions,
+                    RecentSkippedCount = swUp.SkippedRecent,
+                    NewestWriteLocal = swUp.NewestEligibleUtc == DateTime.MinValue ? DateTime.MinValue : swUp.NewestEligibleUtc.ToLocalTime(),
                     MinAgeDays = 1,
-                    CanSelect = !wl && st.JunctionCount == 0,
+                    CanSelect = !wl,
                     IsRecommended = !wl,
                     IsUserWhitelisted = wl,
-                    Reason = wl ? "已加入用户白名单，永久保留" : "安装完新版本后残留的离线安装包，移入回收站可撤销",
+                    Reason = wl ? "已加入用户白名单，永久保留" : $"安装完新版本后超 1 天残留的离线安装包，移入回收站可撤销{extra}",
                     ActionHint = "移入 Windows 回收站（保留目录）"
                 });
             }
         }
 
-        // 2. Safe Online: .gemini/antigravity/cache, crashes, logs, scratch
+        // 2. Safe Online: .gemini/antigravity/cache, crashes, logs (NEVER .gemini/antigravity/scratch — default user project workspace!)
         AddOnlineSweepCandidate(report, ZoneId.Antigravity,
             "Antigravity 内部缓存 (.gemini/antigravity/cache)",
             "运行缓存",
@@ -136,12 +139,26 @@ public static class ZoneScanner
             minAgeDays: tempDays, pruneEmpty: true,
             reason: $"超 {tempDays} 天旧客户端日志", ct);
 
-        AddOnlineSweepCandidate(report, ZoneId.Antigravity,
-            "旧草稿区 (.gemini/antigravity/scratch)",
-            "临时草稿",
-            Path.Combine(UserHome, @".gemini\antigravity\scratch"),
-            minAgeDays: settings.WorkspaceMinAgeDays, pruneEmpty: true,
-            reason: $"超 {settings.WorkspaceMinAgeDays} 天未修改的临时草稿文件", ct);
+        // Hard Red-Zone Read-Only Radar for .gemini/antigravity/scratch (Antigravity default new-project & Git workspace — NEVER auto-deletable!)
+        string agScratch = Path.Combine(UserHome, @".gemini\antigravity\scratch");
+        if (Directory.Exists(agScratch))
+        {
+            list.Add(new CleanCandidate
+            {
+                Zone = ZoneId.Antigravity,
+                Tier = CleanTier.ProtectedSkipped,
+                ActionType = CleanActionType.None,
+                IsReadOnlyDiagnostic = true,
+                Title = "Antigravity 默认项目源码工作区 (.gemini/antigravity/scratch)",
+                Category = "红区源码保护",
+                Path = agScratch,
+                SizeBytes = 0,
+                SizeOverrideText = Loc.IsEnglish ? "Protected" : "源码保护",
+                CanSelect = false,
+                Reason = "红区硬保护：Antigravity 默认新建项目与 Git 仓库存放目录，严禁自动或一键清理；如需盘点占用请点击「空间雷达」只读查看",
+                ActionHint = "仅限只读空间雷达查看（严禁自动删除）"
+            });
+        }
 
         // 3. Yellow Zone: Old conversation brain artifacts (>WorkspaceMinAgeDays) — Parallelized for 4-6x faster NVMe scans!
         string brainDir = Path.Combine(UserHome, @".gemini\antigravity\brain");
@@ -483,6 +500,7 @@ public static class ZoneScanner
 
         var bag = new System.Collections.Concurrent.ConcurrentBag<CleanCandidate>();
         int deniedAccum = 0;
+        int ioAccum = 0;
         Parallel.ForEach(targets, new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = ct }, t =>
         {
             ct.ThrowIfCancellationRequested();
@@ -510,6 +528,10 @@ public static class ZoneScanner
             long sz;
             long files;
             long juncs;
+            int protDescendants = 0;
+            string? firstProtDesc = null;
+            int itemDenied = 0;
+            int itemIoErr = 0;
             DateTime newestUtc;
 
             if (t.IsFile)
@@ -523,11 +545,16 @@ public static class ZoneScanner
             }
             else
             {
-                var st = SafetyGuard.MeasureDirectory(t.Path, ct);
+                var st = SafetyGuard.MeasureDirectory(t.Path, ct, checkProtectedDescendants: true);
                 if (st.AccessDeniedCount > 0) Interlocked.Add(ref deniedAccum, st.AccessDeniedCount);
+                if (st.IoErrorCount > 0) Interlocked.Add(ref ioAccum, st.IoErrorCount);
                 sz = st.TotalBytes;
                 files = st.FileCount;
                 juncs = st.JunctionCount;
+                protDescendants = st.ProtectedDescendantCount;
+                firstProtDesc = st.FirstProtectedDescendant;
+                itemDenied = st.AccessDeniedCount;
+                itemIoErr = st.IoErrorCount;
                 newestUtc = st.NewestWriteUtc;
                 if (sz < minBytes) return;
             }
@@ -553,6 +580,42 @@ public static class ZoneScanner
                     CanSelect = false,
                     IsUserWhitelisted = true,
                     Reason = "已加入用户白名单，永久保留（右键可移除）"
+                });
+            }
+            else if (protDescendants > 0)
+            {
+                bag.Add(new CleanCandidate
+                {
+                    Zone = ZoneId.GptCodex,
+                    Tier = CleanTier.ProtectedSkipped,
+                    ActionType = CleanActionType.None,
+                    Title = leaf,
+                    Category = t.Category,
+                    Path = t.Path,
+                    SizeBytes = sz,
+                    FileCount = files,
+                    JunctionCount = juncs,
+                    NewestWriteLocal = newestUtc.ToLocalTime(),
+                    CanSelect = false,
+                    Reason = $"内部包含受保护后代（如 ComfyUI / 白名单 / Electron 存储：{Path.GetFileName(firstProtDesc ?? "")}），禁止整目录回收"
+                });
+            }
+            else if (itemDenied > 0 || itemIoErr > 0)
+            {
+                bag.Add(new CleanCandidate
+                {
+                    Zone = ZoneId.GptCodex,
+                    Tier = CleanTier.ProtectedSkipped,
+                    ActionType = CleanActionType.None,
+                    Title = leaf,
+                    Category = t.Category,
+                    Path = t.Path,
+                    SizeBytes = sz,
+                    FileCount = files,
+                    JunctionCount = juncs,
+                    NewestWriteLocal = newestUtc.ToLocalTime(),
+                    CanSelect = false,
+                    Reason = $"内部存在权限受限({itemDenied})或读取错误({itemIoErr})，为防不完整校验已跳过"
                 });
             }
             else if (juncs > 0)
@@ -619,6 +682,7 @@ public static class ZoneScanner
             }
         });
         report.AccessDeniedCount += deniedAccum;
+        report.IoErrorCount += ioAccum;
         list.AddRange(bag);
     }
 
@@ -628,15 +692,17 @@ public static class ZoneScanner
         var list = report.Candidates;
         int tempDays = settings.TempMinAgeDays;
 
-        // 1. Safe Online: Updater pending installer residual
+        // 1. Safe Online: Updater pending installer residual (exact 1:1 preview matching RecycleExpiredChildren minAgeDays=1)
         string dshPending = Path.Combine(LocalApp, @"@deepseek-aidsh-desktop-updater\pending");
         if (Directory.Exists(dshPending))
         {
-            var st = SafetyGuard.MeasureDirectory(dshPending, ct);
-            report.AccessDeniedCount += st.AccessDeniedCount;
-            if (st.TotalBytes > 0)
+            var swUp = SafetyGuard.MeasureRecycleExpiredChildrenPreview(dshPending, minAgeDays: 1, ct);
+            report.AccessDeniedCount += swUp.AccessDeniedCount;
+            report.IoErrorCount += swUp.IoErrorCount;
+            if (swUp.EligibleBytes > 0)
             {
-                bool wl = SettingsStore.IsWhitelisted(dshPending);
+                bool wl = SettingsStore.IsWhitelisted(dshPending, protectAncestors: false);
+                string extra = swUp.SkippedRecent > 0 ? $"（自动保留近 1 天 {swUp.SkippedRecent} 项）" : "";
                 list.Add(new CleanCandidate
                 {
                     Zone = ZoneId.DeepSeekHarness,
@@ -645,14 +711,16 @@ public static class ZoneScanner
                     Title = "旧版更新安装包残留 (dsh-desktop-updater/pending)",
                     Category = "更新器残留",
                     Path = dshPending,
-                    SizeBytes = st.TotalBytes,
-                    FileCount = st.FileCount,
-                    NewestWriteLocal = st.NewestWriteUtc.ToLocalTime(),
+                    SizeBytes = swUp.EligibleBytes,
+                    FileCount = swUp.EligibleFiles,
+                    JunctionCount = swUp.SkippedJunctions,
+                    RecentSkippedCount = swUp.SkippedRecent,
+                    NewestWriteLocal = swUp.NewestEligibleUtc == DateTime.MinValue ? DateTime.MinValue : swUp.NewestEligibleUtc.ToLocalTime(),
                     MinAgeDays = 1,
-                    CanSelect = !wl && st.JunctionCount == 0,
+                    CanSelect = !wl,
                     IsRecommended = !wl,
                     IsUserWhitelisted = wl,
-                    Reason = wl ? "已加入用户白名单，永久保留" : "安装完毕后残留的更新安装程序，移入回收站可还原",
+                    Reason = wl ? "已加入用户白名单，永久保留" : $"安装完毕后超 1 天残留的更新安装程序，移入回收站可还原{extra}",
                     ActionHint = "移入 Windows 回收站（保留目录）"
                 });
             }
@@ -709,11 +777,13 @@ public static class ZoneScanner
         string dshAttach = Path.Combine(UserHome, @".dsh\attachments");
         if (Directory.Exists(dshAttach))
         {
-            var sw = SafetyGuard.SweepFiles(dshAttach, minAgeDays: 14, doApply: false, pruneEmptySubdirs: false, ct);
+            // Align preview 1:1 with RecycleExpiredChildren (whole first-level subdir / file age check)
+            var sw = SafetyGuard.MeasureRecycleExpiredChildrenPreview(dshAttach, minAgeDays: 14, ct);
             report.AccessDeniedCount += sw.AccessDeniedCount;
+            report.IoErrorCount += sw.IoErrorCount;
             if (sw.EligibleBytes > 0)
             {
-                bool wl = SettingsStore.IsWhitelisted(dshAttach);
+                bool wl = SettingsStore.IsWhitelisted(dshAttach, protectAncestors: false);
                 list.Add(new CleanCandidate
                 {
                     Zone = ZoneId.DeepSeekHarness,
@@ -726,11 +796,12 @@ public static class ZoneScanner
                     FileCount = sw.EligibleFiles,
                     LockedCount = sw.SkippedLocked,
                     RecentSkippedCount = sw.SkippedRecent,
+                    JunctionCount = sw.SkippedJunctions,
                     NewestWriteLocal = sw.NewestEligibleUtc == DateTime.MinValue ? DateTime.MinValue : sw.NewestEligibleUtc.ToLocalTime(),
                     MinAgeDays = 14,
                     CanSelect = !wl,
                     IsUserWhitelisted = wl,
-                    Reason = wl ? "已加入用户白名单，永久保留" : $"仅回收超过 14 天的旧附件（保留近 14 天 {sw.SkippedRecent} 个文件），移入回收站可恢复",
+                    Reason = wl ? "已加入用户白名单，永久保留" : $"仅回收整组超过 14 天的旧附件（保留近 14 天 {sw.SkippedRecent} 项），移入回收站可恢复",
                     ActionHint = "超期附件移入 Windows 回收站"
                 });
             }
@@ -1425,6 +1496,7 @@ public static class ZoneScanner
 
         var greenBag = new System.Collections.Concurrent.ConcurrentBag<CleanCandidate>();
         int deniedAccum = 0;
+        int ioAccum = 0;
         Parallel.ForEach(trustedCaches, new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = ct }, spec =>
         {
             ct.ThrowIfCancellationRequested();
@@ -1449,11 +1521,13 @@ public static class ZoneScanner
             }
             var sw = SafetyGuard.SweepFiles(spec.Path, spec.MinDays, doApply: false, pruneEmptySubdirs: false, ct);
             if (sw.AccessDeniedCount > 0) Interlocked.Add(ref deniedAccum, sw.AccessDeniedCount);
+            if (sw.IoErrorCount > 0) Interlocked.Add(ref ioAccum, sw.IoErrorCount);
             if (sw.EligibleBytes < 1024 * 1024 && sw.EligibleFiles < 10) return;
             if (sw.EligibleBytes <= 0) return;
 
-            bool wl = SettingsStore.IsWhitelisted(spec.Path);
-            string extra = $"（跳过近期 {sw.SkippedRecent} / 联接 {sw.SkippedJunctions}，清理时自动跳过占用锁）";
+            bool wl = SettingsStore.IsWhitelisted(spec.Path, protectAncestors: false);
+            string protNote = sw.SkippedProtected > 0 ? $" / 白名单保护 {sw.SkippedProtected}" : "";
+            string extra = $"（跳过近期 {sw.SkippedRecent} / 联接 {sw.SkippedJunctions}{protNote}，清理时自动跳过占用锁）";
             greenBag.Add(new CleanCandidate
             {
                 Zone = ZoneId.SystemDrives,
@@ -1478,6 +1552,7 @@ public static class ZoneScanner
             });
         });
         report.AccessDeniedCount += deniedAccum;
+        report.IoErrorCount += ioAccum;
         list.AddRange(greenBag);
 
         // If %TEMP% env var was redirected away from standard %LOCALAPPDATA%\Temp, surface read-only notice ONLY (never auto-authorize!)
@@ -1550,7 +1625,8 @@ public static class ZoneScanner
                 }
             }
             catch (OperationCanceledException) { throw; }
-            catch { }
+            catch (UnauthorizedAccessException) { report.AccessDeniedCount++; }
+            catch { report.IoErrorCount++; }
         }
 
         // 2B. Cross-drive Marker-Gated build artifacts inside validated ExtraWorkspaceRoots (excludes bin!)
@@ -1648,7 +1724,9 @@ public static class ZoneScanner
                     "高危警戒：现代应用挂起内存交换文件，由系统内核托管，严禁手动删除");
             }
         }
-        catch { }
+        catch (OperationCanceledException) { throw; }
+        catch (UnauthorizedAccessException) { report.AccessDeniedCount++; }
+        catch { report.IoErrorCount++; }
 
         // 3B. Critical Windows OS folders caution radar (ZERO heavy/misleading hardlink crawl on WinSxS!)
         void AddOsFolderCaution(string title, string path, string sizeLabel, string reason, string officialCmd = "", bool onlyIfExists = true)
@@ -1763,23 +1841,26 @@ public static class ZoneScanner
                     }
                 }
                 catch (OperationCanceledException) { throw; }
-                catch { }
+                catch (UnauthorizedAccessException) { report.AccessDeniedCount++; }
+                catch { report.IoErrorCount++; }
             }
         }
 
         if (discovered.Count == 0) return;
         var bag = new System.Collections.Concurrent.ConcurrentBag<CleanCandidate>();
         int denied = 0;
+        int ioErrs = 0;
         Parallel.ForEach(discovered, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct }, item =>
         {
             ct.ThrowIfCancellationRequested();
-            var st = SafetyGuard.MeasureDirectory(item.Path, ct);
-            if (st.AccessDeniedCount > 0)
+            var st = SafetyGuard.MeasureDirectory(item.Path, ct, checkProtectedDescendants: true);
+            if (st.AccessDeniedCount > 0 || st.IoErrorCount > 0)
             {
-                Interlocked.Add(ref denied, st.AccessDeniedCount);
+                if (st.AccessDeniedCount > 0) Interlocked.Add(ref denied, st.AccessDeniedCount);
+                if (st.IoErrorCount > 0) Interlocked.Add(ref ioErrs, st.IoErrorCount);
                 return; // Red-team rule: incomplete/restricted build trees are skipped for recycling!
             }
-            if (st.JunctionCount > 0 || st.TotalBytes < minBytes || st.NewestWriteUtc > cutoffUtc) return;
+            if (st.ProtectedDescendantCount > 0 || st.JunctionCount > 0 || st.TotalBytes < minBytes || st.NewestWriteUtc > cutoffUtc) return;
 
             string projName = Path.GetFileName(Path.GetDirectoryName(item.Path) ?? "") ?? "";
             string leaf = Path.GetFileName(item.Path);
@@ -1803,6 +1884,7 @@ public static class ZoneScanner
             });
         });
         report.AccessDeniedCount += denied;
+        report.IoErrorCount += ioErrs;
         report.Candidates.AddRange(bag);
     }
 
@@ -1914,10 +1996,12 @@ public static class ZoneScanner
         if (!Directory.Exists(path)) return;
         var sw = SafetyGuard.SweepFiles(path, minAgeDays, doApply: false, pruneEmptySubdirs: false, ct);
         report.AccessDeniedCount += sw.AccessDeniedCount;
+        report.IoErrorCount += sw.IoErrorCount;
         if (sw.EligibleBytes <= 0 && sw.EligibleFiles <= 0) return;
 
-        bool wl = SettingsStore.IsWhitelisted(path);
-        string extra = $"（跳过近期 {sw.SkippedRecent} / 联接 {sw.SkippedJunctions}，清理时自动跳过占用文件）";
+        bool wl = SettingsStore.IsWhitelisted(path, protectAncestors: false);
+        string protNote = sw.SkippedProtected > 0 ? $" / 白名单保护 {sw.SkippedProtected}" : "";
+        string extra = $"（跳过近期 {sw.SkippedRecent} / 联接 {sw.SkippedJunctions}{protNote}，清理时自动跳过占用文件）";
         report.Candidates.Add(new CleanCandidate
         {
             Zone = zone,
@@ -1950,6 +2034,7 @@ public static class ZoneScanner
         if (!Directory.Exists(path)) return;
         var sw = SafetyGuard.SweepFiles(path, minAgeDays, doApply: false, pruneEmptySubdirs: false, ct);
         report.AccessDeniedCount += sw.AccessDeniedCount;
+        report.IoErrorCount += sw.IoErrorCount;
         if (sw.EligibleBytes <= 0 && sw.EligibleFiles <= 0) return;
 
         report.Candidates.Add(new CleanCandidate
@@ -1984,11 +2069,13 @@ public static class ZoneScanner
 
         var bag = new System.Collections.Concurrent.ConcurrentBag<CleanCandidate>();
         int deniedAccum = 0;
+        int ioAccum = 0;
         Parallel.ForEach(existing, new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = ct }, x =>
         {
             ct.ThrowIfCancellationRequested();
             var sw = SafetyGuard.SweepFiles(x.Full, minAgeDays: 0, doApply: false, pruneEmptySubdirs: false, ct);
             if (sw.AccessDeniedCount > 0) Interlocked.Add(ref deniedAccum, sw.AccessDeniedCount);
+            if (sw.IoErrorCount > 0) Interlocked.Add(ref ioAccum, sw.IoErrorCount);
             if (sw.EligibleBytes < 1024 * 1024) return;
 
             bag.Add(new CleanCandidate
@@ -2011,6 +2098,7 @@ public static class ZoneScanner
         });
 
         report.AccessDeniedCount += deniedAccum;
+        report.IoErrorCount += ioAccum;
         var existingKeys = new HashSet<string>(report.Candidates.Select(c => c.StableKey), StringComparer.OrdinalIgnoreCase);
         foreach (var cand in bag.OrderBy(c => c.Title, StringComparer.OrdinalIgnoreCase))
         {

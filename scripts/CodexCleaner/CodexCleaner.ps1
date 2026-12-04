@@ -27,6 +27,7 @@ param(
     [int]$DesktopLogsMinAgeDays = 3,
 
     [string]$ConfigPath = '',
+    [string]$GuiSettingsPath = '',
     [string]$TempRoot = '',
     [string[]]$PackageCacheRoots = @(),
     [string[]]$WorkspaceRoots = @(),
@@ -48,7 +49,10 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 if ([string]::IsNullOrWhiteSpace($ConfigPath)) { $ConfigPath = Join-Path $ScriptDir 'config.json' }
+if ([string]::IsNullOrWhiteSpace($GuiSettingsPath)) { $GuiSettingsPath = Join-Path $env:LOCALAPPDATA 'AICleaner\settings.json' }
 $script:ExtraProtectedFromConfig = @()
+$script:GuiWhitelistFromSettings = @()
+$script:GuiExtraProtectedFromSettings = @()
 if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
     try {
         $cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -62,6 +66,23 @@ if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
     } catch {
         # AC-003: fail closed if config.json exists but cannot be parsed so ExtraProtectedSubtrees is never silently dropped
         throw "Failed to parse cleaner config at '$ConfigPath': $($_.Exception.Message)"
+    }
+}
+
+# Sync GUI user whitelist & extra protected subtrees from %LOCALAPPDATA%\AICleaner\settings.json (Fail-Closed if unreadable/corrupted!)
+if (-not [string]::IsNullOrWhiteSpace($GuiSettingsPath) -and (Test-Path -LiteralPath $GuiSettingsPath -PathType Leaf)) {
+    try {
+        $guiCfg = Get-Content -LiteralPath $GuiSettingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -eq $guiCfg) { throw 'GUI settings JSON deserialized to null.' }
+        $gProps = $guiCfg.PSObject.Properties
+        if ($gProps['WhitelistedPaths'] -and $guiCfg.WhitelistedPaths) {
+            $script:GuiWhitelistFromSettings = @($guiCfg.WhitelistedPaths)
+        }
+        if ($gProps['ExtraProtectedSubtrees'] -and $guiCfg.ExtraProtectedSubtrees) {
+            $script:GuiExtraProtectedFromSettings = @($guiCfg.ExtraProtectedSubtrees)
+        }
+    } catch {
+        throw "Fail-closed abort: GUI settings file '$GuiSettingsPath' exists but could not be parsed (refusing to run without user whitelist): $($_.Exception.Message)"
     }
 }
 
@@ -258,12 +279,19 @@ $script:ProtectedSubtrees = @(
     (Join-Path $env:USERPROFILE '.aws'),
     (Join-Path $env:USERPROFILE '.kube'),
     [Environment]::GetFolderPath('MyDocuments'),
-    [Environment]::GetFolderPath('DesktopDirectory')
-) + $autoJunctionTargets + $customSiblingProtected + $script:ExtraProtectedFromConfig |
+    [Environment]::GetFolderPath('DesktopDirectory'),
+    (Join-Path $env:USERPROFILE '.gemini\antigravity\scratch')
+) + $autoJunctionTargets + $customSiblingProtected + $script:ExtraProtectedFromConfig + $script:GuiExtraProtectedFromSettings |
     Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
     ForEach-Object { Normalize-PathKey $_ } |
     Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
     Select-Object -Unique
+
+$script:GuiWhitelistNormalized = @($script:GuiWhitelistFromSettings |
+    Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+    ForEach-Object { Normalize-PathKey $_ } |
+    Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+    Select-Object -Unique)
 
 # Container roots themselves can NEVER be deleted as a whole (only eligible interior items)
 $script:ProtectedContainerSelf = @(
@@ -283,7 +311,8 @@ $script:MsixPackagesPrefix = Normalize-PathKey (Join-Path $env:LOCALAPPDATA 'Pac
 function Test-IsProtectedPath {
     param(
         [Parameter(Mandatory)][string]$CandidatePath,
-        [switch]$AllowDescendantOfContainer
+        [switch]$AllowDescendantOfContainer,
+        [switch]$ProtectWhitelistAncestors
     )
     $key = Normalize-PathKey $CandidatePath
     if ([string]::IsNullOrWhiteSpace($key)) { return $true }
@@ -295,9 +324,21 @@ function Test-IsProtectedPath {
     # Block any drive root like c: or d:
     if ($key.Length -le 3) { return $true }
 
+    # Protect Electron Partition auth storage & Service Worker Database anywhere inside a tree
+    if ($key.Contains('\partitions\') -and (
+        $key.EndsWith('\network') -or $key.Contains('\network\') -or
+        $key.EndsWith('\local storage') -or $key.Contains('\local storage\') -or
+        $key.EndsWith('\session storage') -or $key.Contains('\session storage\') -or
+        $key.EndsWith('\indexeddb') -or $key.Contains('\indexeddb\') -or
+        $key.EndsWith('\webstorage') -or $key.Contains('\webstorage\') -or
+        $key.EndsWith('\preferences'))) { return $true }
+    if ($key.EndsWith('\service worker\database') -or $key.Contains('\service worker\database\')) { return $true }
+
     # Never allow deleting container roots themselves or their parent ancestors
-    foreach ($c in $script:ProtectedContainerSelf) {
-        if ($key -eq $c -or $c.StartsWith("$key\")) { return $true }
+    if (-not $AllowDescendantOfContainer) {
+        foreach ($c in $script:ProtectedContainerSelf) {
+            if ($key -eq $c -or $c.StartsWith("$key\")) { return $true }
+        }
     }
 
     foreach ($p in $script:ProtectedSubtrees) {
@@ -305,6 +346,12 @@ function Test-IsProtectedPath {
         if ($key -eq $p -or $key.StartsWith("$p\")) { return $true }
         # Candidate is an ANCESTOR of a protected subtree (deleting it would destroy protected subtree)
         if ($p.StartsWith("$key\")) { return $true }
+    }
+
+    # Respect GUI permanent user whitelist (exact, descendant, and when deleting whole dir, ancestor!)
+    foreach ($w in $script:GuiWhitelistNormalized) {
+        if ($key -eq $w -or $key.StartsWith("$w\")) { return $true }
+        if ($ProtectWhitelistAncestors -and $w.StartsWith("$key\")) { return $true }
     }
 
     return $false
@@ -366,17 +413,26 @@ function Get-RunningCodexProcesses {
     return $procs
 }
 
-function Move-ToRecycleBinSafe([string]$TargetPath) {
-    if (Test-IsProtectedPath $TargetPath) {
-        throw "拒绝操作受保护路径: $TargetPath"
+function Move-ToRecycleBinSafe {
+    param(
+        [Parameter(Mandatory)][string]$TargetPath,
+        [int]$MinAgeHours = 0
+    )
+    if (Test-IsProtectedPath $TargetPath -ProtectWhitelistAncestors) {
+        throw "拒绝操作受保护或含白名单后代的路径: $TargetPath"
     }
     if (Test-HasReparsePointInChain $TargetPath) {
         throw "拒绝操作包含目录联接/符号链接的路径链: $TargetPath"
     }
+    $cutoffUtc = if ($MinAgeHours -gt 0) { (Get-Date).ToUniversalTime().AddHours(-$MinAgeHours) } else { [DateTime]::MaxValue }
+
     if (Test-Path -LiteralPath $TargetPath -PathType Container) {
         $stats = [CodexCleanerNative.Scanner]::MeasureDirectory($TargetPath)
         if ($stats.JunctionCount -gt 0) {
             throw "目录内部包含 $($stats.JunctionCount) 个联接点，禁止直接回收: $TargetPath"
+        }
+        if ($MinAgeHours -gt 0 -and $stats.NewestWriteUtc -gt $cutoffUtc) {
+            throw "目录在最近 ${MinAgeHours} 小时内有新写入（TOCTOU 二次复核拦截）: $TargetPath"
         }
         [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(
             $TargetPath,
@@ -384,6 +440,12 @@ function Move-ToRecycleBinSafe([string]$TargetPath) {
             [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin
         )
     } elseif (Test-Path -LiteralPath $TargetPath -PathType Leaf) {
+        if ($MinAgeHours -gt 0) {
+            $fi = [System.IO.FileInfo]::new($TargetPath)
+            if ($fi.LastWriteTimeUtc -gt $cutoffUtc) {
+                throw "文件在最近 ${MinAgeHours} 小时内有新写入（TOCTOU 二次复核拦截）: $TargetPath"
+            }
+        }
         [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(
             $TargetPath,
             [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs,
@@ -426,26 +488,32 @@ function Invoke-CacheDirFileSweep {
         [Parameter(Mandatory)][string]$RootPath,
         [Parameter(Mandatory)][int]$MinAgeDays,
         [switch]$DoApply,
-        [switch]$PruneEmptyDirs
+        [switch]$PruneEmptyDirs,
+        [switch]$AbortIfCodexRunning
     )
     $result = [ordered]@{
-        root             = $RootPath
-        exists           = $false
-        eligibleFiles    = 0
-        eligibleBytes    = [long]0
-        deletedFiles     = 0
-        deletedBytes     = [long]0
-        prunedEmptyDirs  = 0
-        skippedLocked    = 0
-        skippedJunctions = 0
-        skippedRecent    = 0
-        skippedProtected = 0
-        errors           = @()
+        root                    = $RootPath
+        exists                  = $false
+        eligibleFiles           = 0
+        eligibleBytes           = [long]0
+        deletedFiles            = 0
+        deletedBytes            = [long]0
+        prunedEmptyDirs         = 0
+        skippedLocked           = 0
+        skippedJunctions        = 0
+        skippedRecent           = 0
+        skippedProtected        = 0
+        abortedByProcessRestart = $false
+        errors                  = @()
     }
 
     if (-not (Test-Path -LiteralPath $RootPath -PathType Container)) { return $result }
     $result.exists = $true
 
+    if (Test-IsProtectedPath $RootPath -AllowDescendantOfContainer) {
+        $result.skippedProtected++
+        return $result
+    }
     if (Test-HasReparsePointInChain $RootPath) {
         # Refuse to traverse if root or any ancestor is a junction/symlink
         $result.skippedJunctions++
@@ -456,8 +524,16 @@ function Invoke-CacheDirFileSweep {
     $stack = New-Object System.Collections.Generic.Stack[string]
     $visitedDirs = New-Object System.Collections.Generic.List[string]
     $stack.Push($RootPath)
+    $lastProcCheckUtc = [DateTime]::MinValue
 
     while ($stack.Count -gt 0) {
+        if ($AbortIfCodexRunning -and ((Get-Date).ToUniversalTime() - $lastProcCheckUtc).TotalMilliseconds -ge 350) {
+            $lastProcCheckUtc = (Get-Date).ToUniversalTime()
+            if (@(Get-RunningCodexProcesses).Count -gt 0) {
+                $result.abortedByProcessRestart = $true
+                return $result
+            }
+        }
         $curr = $stack.Pop()
         $di = $null
         try { $di = [System.IO.DirectoryInfo]::new($curr) } catch { continue }
@@ -472,6 +548,16 @@ function Invoke-CacheDirFileSweep {
 
         try {
             foreach ($f in $di.EnumerateFiles()) {
+                if ($AbortIfCodexRunning -and $DoApply) {
+                    $nowCheck = (Get-Date).ToUniversalTime()
+                    if (($nowCheck - $lastProcCheckUtc).TotalMilliseconds -ge 300) {
+                        $lastProcCheckUtc = $nowCheck
+                        if (@(Get-RunningCodexProcesses).Count -gt 0) {
+                            $result.abortedByProcessRestart = $true
+                            return $result
+                        }
+                    }
+                }
                 try {
                     if ([CodexCleanerNative.Scanner]::IsReparsePoint($f)) {
                         $result.skippedJunctions++
@@ -530,7 +616,7 @@ function Invoke-CacheDirFileSweep {
                         $result.skippedJunctions++
                         continue
                     }
-                    if (Test-IsProtectedPath $sub.FullName) {
+                    if (Test-IsProtectedPath $sub.FullName -AllowDescendantOfContainer) {
                         $result.skippedProtected++
                         continue
                     }
@@ -540,12 +626,12 @@ function Invoke-CacheDirFileSweep {
         } catch {}
     }
 
-    if ($PruneEmptyDirs -and $DoApply -and $visitedDirs.Count -gt 0) {
+    if ($PruneEmptyDirs -and $DoApply -and $visitedDirs.Count -gt 0 -and (-not $result.abortedByProcessRestart)) {
         # Sort deepest paths first to prune bottom-up without ever touching RootPath itself
         $ordered = $visitedDirs | Sort-Object { $_.Length } -Descending
         foreach ($d in $ordered) {
             try {
-                if (Test-IsProtectedPath $d) { continue }
+                if (Test-IsProtectedPath $d -ProtectWhitelistAncestors) { continue }
                 if (Test-IsReparsePoint $d) { continue }
                 $di = [System.IO.DirectoryInfo]::new($d)
                 if ($di.LastWriteTimeUtc -gt $cutoffUtc) { continue }
@@ -578,7 +664,7 @@ function Find-WorkspaceScratchCandidates {
         if (-not (Test-Path -LiteralPath $r -PathType Container)) { continue }
         $dirs = [CodexCleanerNative.Scanner]::FindNamedDirectories($r, $targetNames, $skipNames, 5)
         foreach ($d in $dirs) {
-            if (Test-IsProtectedPath $d) { continue }
+            if (Test-IsProtectedPath $d -ProtectWhitelistAncestors) { continue }
             if (Test-IsReparsePoint $d) { continue }
             $stats = [CodexCleanerNative.Scanner]::MeasureDirectory($d)
             if ($stats.RootIsJunction -or $stats.JunctionCount -gt 0) { continue }
@@ -639,7 +725,8 @@ function Invoke-DailySafeMode {
             if ($doApply) {
                 foreach ($si in $scratchItems) {
                     try {
-                        Move-ToRecycleBinSafe $si.Path
+                        # TOCTOU re-check: re-verify age floor + junctions + whitelist immediately before moving each dir!
+                        Move-ToRecycleBinSafe -TargetPath $si.Path -MinAgeHours $HardActiveFloorHours
                         $scratchRecycled += $si
                     } catch {
                         $scratchErrors += "$($si.Path): $($_.Exception.Message)"
@@ -770,7 +857,7 @@ function Get-WorkspaceAuditCandidates {
     $candidates = @()
     foreach ($t in $rawTargets) {
         $p = $t.Path
-        $protected = Test-IsProtectedPath $p
+        $protected = Test-IsProtectedPath $p -ProtectWhitelistAncestors
         if ($t.IsFile) {
             $fi = [System.IO.FileInfo]::new($p)
             $sizeBytes = $fi.Length
@@ -907,8 +994,25 @@ function Invoke-WorkspaceAuditMode {
     }
 
     $targetsToRecycle = @()
+    $staleRejected = @()
+    $eligibleKeySet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($el in $eligible) {
+        $ek = Normalize-PathKey $el.Path
+        if (-not [string]::IsNullOrWhiteSpace($ek)) { [void]$eligibleKeySet.Add($ek) }
+    }
+
     if ($Apply -and $RecyclePaths.Count -gt 0) {
-        $targetsToRecycle = $RecyclePaths
+        # Strictly intersect explicit RecyclePaths against THIS live scan's eligible candidate set
+        # (prevents stale lists from bypassing current WorkspaceRoots, WorkspaceMinAgeDays, MinSizeMB, or whitelist!)
+        foreach ($rp in $RecyclePaths) {
+            $rKey = Normalize-PathKey $rp
+            if ([string]::IsNullOrWhiteSpace($rKey) -or (-not $eligibleKeySet.Contains($rKey))) {
+                $staleRejected += "${rp}: 不在本次实时扫描合格候选清单内（可能已移出配置工作区、加入白名单或不足 ${WorkspaceMinAgeDays} 天宽限期），已拦截"
+                Write-Host "  [已拦截过期/越界清单项] $rp" -ForegroundColor Red
+            } else {
+                $targetsToRecycle += $rp
+            }
+        }
     } elseif ($Interactive -and $eligible.Count -gt 0) {
         Write-Host ''
         $sel = Read-Host '输入要移入【Windows 回收站】的序号（如 1,2,3；直接回车退出不清理）'
@@ -922,21 +1026,24 @@ function Invoke-WorkspaceAuditMode {
         }
     }
 
-    if ($targetsToRecycle.Count -gt 0) {
-        Write-Host ''
-        Write-Host '即将移入 Windows 回收站（可随时在回收站还原）：' -ForegroundColor Yellow
-        foreach ($tp in $targetsToRecycle) { Write-Host "  - $tp" }
-        if ($Interactive) {
-            $confirm = Read-Host '再次确认移入回收站吗？[y/N]'
-            if ($confirm -notmatch '^(y|yes)$') {
-                Write-Host '已取消，未移动任何文件。' -ForegroundColor Yellow
-                return
+    if ($targetsToRecycle.Count -gt 0 -or $staleRejected.Count -gt 0) {
+        if ($targetsToRecycle.Count -gt 0) {
+            Write-Host ''
+            Write-Host '即将移入 Windows 回收站（可随时在回收站还原）：' -ForegroundColor Yellow
+            foreach ($tp in $targetsToRecycle) { Write-Host "  - $tp" }
+            if ($Interactive) {
+                $confirm = Read-Host '再次确认移入回收站吗？[y/N]'
+                if ($confirm -notmatch '^(y|yes)$') {
+                    Write-Host '已取消，未移动任何文件。' -ForegroundColor Yellow
+                    return
+                }
             }
         }
 
         $recycled = @()
-        $failed = @()
-        $cutoffUtc = (Get-Date).ToUniversalTime().AddHours(-$HardActiveFloorHours)
+        $failed = @($staleRejected)
+        $minEffectiveHours = [math]::Max($HardActiveFloorHours, $WorkspaceMinAgeDays * 24)
+        $cutoffUtc = (Get-Date).ToUniversalTime().AddHours(-$minEffectiveHours)
         foreach ($tp in $targetsToRecycle) {
             try {
                 if (-not (Test-Path -LiteralPath $tp)) {
@@ -944,9 +1051,9 @@ function Invoke-WorkspaceAuditMode {
                     Write-Host "  [跳过] ${tp}: 路径不存在" -ForegroundColor Yellow
                     continue
                 }
-                if (Test-IsProtectedPath $tp) {
-                    $failed += "${tp}: 红区受保护，已拦截"
-                    Write-Host "  [已拦截] ${tp}: 红区受保护" -ForegroundColor Red
+                if (Test-IsProtectedPath $tp -ProtectWhitelistAncestors) {
+                    $failed += "${tp}: 红区或白名单受保护，已拦截"
+                    Write-Host "  [已拦截] ${tp}: 红区/白名单受保护" -ForegroundColor Red
                     continue
                 }
                 if (Test-IsReparsePoint $tp) {
@@ -962,22 +1069,22 @@ function Invoke-WorkspaceAuditMode {
                         continue
                     }
                     if ($st.NewestWriteUtc -gt $cutoffUtc) {
-                        $failed += "${tp}: 72 小时内有修改，已拦截"
-                        Write-Host "  [已拦截] ${tp}: 72 小时内有修改" -ForegroundColor Yellow
+                        $failed += "${tp}: 不足 ${WorkspaceMinAgeDays} 天宽限期，已拦截"
+                        Write-Host "  [已拦截] ${tp}: 宽限期内有修改" -ForegroundColor Yellow
                         continue
                     }
                     $sz = $st.TotalBytes
                 } else {
                     $fi = [System.IO.FileInfo]::new($tp)
                     if ($fi.LastWriteTimeUtc -gt $cutoffUtc) {
-                        $failed += "${tp}: 72 小时内有修改，已拦截"
-                        Write-Host "  [已拦截] ${tp}: 72 小时内有修改" -ForegroundColor Yellow
+                        $failed += "${tp}: 不足 ${WorkspaceMinAgeDays} 天宽限期，已拦截"
+                        Write-Host "  [已拦截] ${tp}: 宽限期内有修改" -ForegroundColor Yellow
                         continue
                     }
                     $sz = $fi.Length
                 }
 
-                Move-ToRecycleBinSafe $tp
+                Move-ToRecycleBinSafe -TargetPath $tp -MinAgeHours $minEffectiveHours
                 $recycled += [PSCustomObject]@{ Path = $tp; SizeBytes = $sz }
                 Write-Host ("  [已进回收站] {0} ({1})" -f $tp, (Format-Size $sz)) -ForegroundColor Green
             } catch {
@@ -1023,20 +1130,55 @@ function Invoke-OfflineBrowserCacheMode {
         exit 2
     }
 
-    # Note: NEVER prune directories in BrowserCacheRoot because MSIX junctions target specific leaf folders!
-    $bcRes = Invoke-CacheDirFileSweep -RootPath $BrowserCacheRoot -MinAgeDays 0 -DoApply:$doApply
-    $logRes = Invoke-CacheDirFileSweep -RootPath $DesktopLogsRoot -MinAgeDays $DesktopLogsMinAgeDays -DoApply:$doApply
+    function New-SkippedSweepResult([string]$Label) {
+        return [ordered]@{
+            root                    = $Label
+            exists                  = $false
+            eligibleFiles           = 0
+            eligibleBytes           = [long]0
+            deletedFiles            = 0
+            deletedBytes            = [long]0
+            prunedEmptyDirs         = 0
+            skippedLocked           = 0
+            skippedJunctions        = 0
+            skippedRecent           = 0
+            skippedProtected        = 0
+            abortedByProcessRestart = $false
+            errors                  = @()
+        }
+    }
 
+    # Note: NEVER prune directories in BrowserCacheRoot because MSIX junctions target specific leaf folders!
+    # Also gracefully skip unconfigured optional paths and abort mid-sweep if ChatGPT/Codex restarts!
+    $bcRes = if (-not [string]::IsNullOrWhiteSpace($BrowserCacheRoot)) {
+        Invoke-CacheDirFileSweep -RootPath $BrowserCacheRoot -MinAgeDays 0 -DoApply:$doApply -AbortIfCodexRunning
+    } else {
+        New-SkippedSweepResult '(未配置 BrowserCacheRoot)'
+    }
+
+    $logRes = if ($bcRes.abortedByProcessRestart) {
+        New-SkippedSweepResult '(因进程重启已中止)'
+    } elseif (-not [string]::IsNullOrWhiteSpace($DesktopLogsRoot)) {
+        Invoke-CacheDirFileSweep -RootPath $DesktopLogsRoot -MinAgeDays $DesktopLogsMinAgeDays -DoApply:$doApply -AbortIfCodexRunning
+    } else {
+        New-SkippedSweepResult '(未配置 DesktopLogsRoot)'
+    }
+
+    $abortedMidRun = [bool]($bcRes.abortedByProcessRestart -or $logRes.abortedByProcessRestart)
     $totalEligible = [long]$bcRes.eligibleBytes + [long]$logRes.eligibleBytes
     $totalDeleted = [long]$bcRes.deletedBytes + [long]$logRes.deletedBytes
 
-    Write-Host ("1) 浏览器缓存 ({0} | 仅清内部文件，完整保留目录与联接):" -f $BrowserCacheRoot) -ForegroundColor Yellow
+    if ($abortedMidRun) {
+        Write-Host '[已中止] 清理途中检测到 ChatGPT / Codex 重新启动，已立即停止剩余文件清理！' -ForegroundColor Yellow
+    }
+
+    Write-Host ("1) 浏览器缓存 ({0} | 仅清内部文件，完整保留目录与联接):" -f $bcRes.root) -ForegroundColor Yellow
     Write-Host ("   可清理: {0} 文件 ({1}) | 跳过锁定: {2}" -f $bcRes.eligibleFiles, (Format-Size $bcRes.eligibleBytes), $bcRes.skippedLocked)
     if ($doApply) {
         Write-Host ("   已清理: {0} 文件 ({1})" -f $bcRes.deletedFiles, (Format-Size $bcRes.deletedBytes)) -ForegroundColor Green
     }
 
-    Write-Host ("2) 桌面旧日志 ({0} | 超过 {1} 天):" -f $DesktopLogsRoot, $DesktopLogsMinAgeDays) -ForegroundColor Yellow
+    Write-Host ("2) 桌面旧日志 ({0} | 超过 {1} 天):" -f $logRes.root, $DesktopLogsMinAgeDays) -ForegroundColor Yellow
     Write-Host ("   可清理: {0} 文件 ({1}) | 跳过近期: {2}" -f $logRes.eligibleFiles, (Format-Size $logRes.eligibleBytes), $logRes.skippedRecent)
     if ($doApply) {
         Write-Host ("   已清理: {0} 文件 ({1})" -f $logRes.deletedFiles, (Format-Size $logRes.deletedBytes)) -ForegroundColor Green
@@ -1045,7 +1187,7 @@ function Invoke-OfflineBrowserCacheMode {
     $logPath = Write-AuditLog -Record ([ordered]@{
         timestamp          = (Get-Date).ToString('o')
         mode               = 'OfflineBrowserCache'
-        status             = 'ok'
+        status             = if ($abortedMidRun) { 'aborted_process_restarted' } else { 'ok' }
         applied            = $doApply
         browserCache       = $bcRes
         desktopLogs        = $logRes
@@ -1053,6 +1195,7 @@ function Invoke-OfflineBrowserCacheMode {
         totalDeletedBytes  = $totalDeleted
     }) -Prefix 'offline-cache'
     Write-Host "日志已保存: $logPath" -ForegroundColor DarkGray
+    if ($abortedMidRun) { exit 2 }
 
     if ($Interactive -and (-not $doApply)) {
         if ($totalEligible -eq 0) {

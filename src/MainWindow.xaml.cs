@@ -89,6 +89,7 @@ public partial class MainWindow : Window
     private Dictionary<ZoneId, ZoneProcessInfo> _procCache = new();
     private readonly HashSet<ZoneId> _scanningZones = new();
     private readonly Dictionary<ZoneId, CancellationTokenSource> _zoneScanCts = new();
+    private readonly Dictionary<ZoneId, Dictionary<string, bool>> _scanSelectionEdits = new();
     private readonly Dictionary<ZoneId, ZoneSidebarItem> _sidebarByZone = new();
     private readonly ObservableCollection<ZoneSidebarItem> _activeSidebarZones = new();
     private readonly ObservableCollection<ZoneSidebarItem> _inactiveSidebarZones = new();
@@ -158,6 +159,17 @@ public partial class MainWindow : Window
                 .ToList();
 
             await Task.WhenAll(scanTasks.Append(schedTask));
+
+            if (SettingsStore.IsSettingsCorrupted && string.IsNullOrWhiteSpace(_qaCaptureDir))
+            {
+                bool en = Loc.IsEnglish;
+                string errText = en
+                    ? $"Warning: settings.json could not be loaded ({SettingsStore.SettingsLoadError}). Cleanup execution is locked to protect your custom whitelist. Open Rules/Whitelist to import a backup or back up & reset."
+                    : $"警告：配置文件 settings.json 读取失败或已损坏（{SettingsStore.SettingsLoadError}）。为防止自定义白名单保护失效，已锁定清理执行按钮（未覆盖原文件）；请点击「规则/白名单」修复、导入或备份重置。";
+                TxtStatusLine.Text = errText;
+                UpdateBusyIndicators(errText);
+                MessageBox.Show(this, errText, en ? "Protection Lock Active" : "配置损坏保护锁定", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
 
             if (!string.IsNullOrWhiteSpace(_qaCaptureDir))
             {
@@ -387,6 +399,11 @@ public partial class MainWindow : Window
             TxtSearch.Clear();
             e.Handled = true;
         }
+        else if (e.Key == Key.R && (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) == (ModifierKeys.Control | ModifierKeys.Shift) && !_isCleaning && _scanningZones.Count == 0)
+        {
+            BtnScanAllZones_Click(sender, new RoutedEventArgs());
+            e.Handled = true;
+        }
         else if (e.Key == Key.F5 && !_isCleaning && !_scanningZones.Contains(_currentZone))
         {
             BtnRescanZone_Click(sender, new RoutedEventArgs());
@@ -397,6 +414,7 @@ public partial class MainWindow : Window
                  sel.CanSelect && e.OriginalSource is not CheckBox and not TextBox and not Button)
         {
             sel.IsSelected = !sel.IsSelected;
+            RecordUserSelectionEdit(_currentZone, sel.StableKey, sel.IsSelected);
             UpdateCleanButtonState();
             e.Handled = true;
         }
@@ -522,6 +540,7 @@ public partial class MainWindow : Window
     private void UpdateGlobalSafeCleanButton()
     {
         bool anyBusy = _isCleaning || _scanningZones.Count > 0;
+        bool corrupted = SettingsStore.IsSettingsCorrupted;
         long totalSafe = 0;
         int totalItems = 0;
         foreach (var rep in _reports.Values)
@@ -530,7 +549,12 @@ public partial class MainWindow : Window
             totalItems += items.Count;
             totalSafe += items.Sum(c => c.SizeBytes);
         }
-        BtnQuickCleanAllSafe.IsEnabled = !anyBusy && totalItems > 0;
+        BtnQuickCleanAllSafe.IsEnabled = !anyBusy && !corrupted && totalItems > 0;
+        if (corrupted)
+        {
+            TxtQuickCleanAllSafe.Text = Loc.IsEnglish ? "Config Error · Clean Locked" : "配置异常 · 清理已锁定";
+            return;
+        }
         TxtQuickCleanAllSafe.Text = totalItems > 0
             ? (Loc.IsEnglish ? $"Clean All Green ({CleanCandidate.FormatBytes(totalSafe)})" : $"一键清全区绿区 ({CleanCandidate.FormatBytes(totalSafe)})")
             : Loc.T("BtnQuickSafeCleanDone");
@@ -568,11 +592,13 @@ public partial class MainWindow : Window
     {
         try
         {
-            var audits = SafetyGuard.LoadHistoryAudits();
-            long total = audits.Sum(a => a.TotalFreedBytes);
+            var (freed, recycled) = SettingsStore.GetCumulativeTotals();
             TxtTotalFreed.Text = Loc.IsEnglish
-                ? $"Freed {CleanCandidate.FormatBytes(total)}"
-                : $"累计释放 {CleanCandidate.FormatBytes(total)}";
+                ? $"Freed {CleanCandidate.FormatBytes(freed)}"
+                : $"累计释放 {CleanCandidate.FormatBytes(freed)}";
+            TxtTotalFreed.ToolTip = Loc.IsEnglish
+                ? $"Monotonic cumulative totals (never shrinks on log rotation): Permanently freed {CleanCandidate.FormatBytes(freed)} · Sent to Recycle Bin {CleanCandidate.FormatBytes(recycled)}"
+                : $"单调累计统计（不受日志轮转上限影响）：直接永久释放 {CleanCandidate.FormatBytes(freed)} · 累计移入回收站 {CleanCandidate.FormatBytes(recycled)}（清空回收站后腾出）";
         }
         catch { }
     }
@@ -761,14 +787,57 @@ public partial class MainWindow : Window
                 : (en
                     ? $"{def.LocalizedDisplayName} ready (Green {CleanCandidate.FormatBytes(ready.SafeOnlineBytes)}, Yellow {CleanCandidate.FormatBytes(ready.RecycleCandidateBytes)}, Blue {CleanCandidate.FormatBytes(ready.OfflineCacheBytes)}, {ready.ElapsedMs} ms)."
                     : $"{def.DisplayName} 已就绪（绿区 {CleanCandidate.FormatBytes(ready.SafeOnlineBytes)}，黄区 {CleanCandidate.FormatBytes(ready.RecycleCandidateBytes)}，蓝区 {CleanCandidate.FormatBytes(ready.OfflineCacheBytes)}，耗时 {ready.ElapsedMs} ms）。");
-            if (ready.Status == ScanStatus.Partial)
-                msg += en ? $" [Access restricted: {ready.AccessDeniedCount}]" : $" [部分目录权限受限: {ready.AccessDeniedCount}]";
+            if (ready.Status == ScanStatus.Error)
+                msg = en
+                    ? $"{def.LocalizedDisplayName} scan error: {ready.ErrorMessage ?? "unknown error"}"
+                    : $"{def.DisplayName} 扫描失败：{ready.ErrorMessage ?? "未知错误"}";
+            else if (ready.Status == ScanStatus.Partial)
+                msg += en
+                    ? $" [Partial: access denied {ready.AccessDeniedCount}, I/O errors {ready.IoErrorCount}]"
+                    : $" [部分受限：权限受限 {ready.AccessDeniedCount} / 读取错误 {ready.IoErrorCount}]";
             UpdateBusyIndicators(msg);
         }
         else
         {
             UpdateBusyIndicators(null);
         }
+    }
+
+    private void RecordUserSelectionEdit(ZoneId zone, string stableKey, bool isSelected)
+    {
+        if (_scanningZones.Contains(zone) && _scanSelectionEdits.TryGetValue(zone, out var edits))
+            edits[stableKey] = isSelected;
+    }
+
+    private string BuildAllZonesSummaryStatus(string lastZoneLabel, ZoneScanReport lastReport)
+    {
+        bool en = Loc.IsEnglish;
+        int errZones = _reports.Values.Count(r => r.Status == ScanStatus.Error);
+        int partialZones = _reports.Values.Count(r => r.Status == ScanStatus.Partial);
+        int totalDenied = _reports.Values.Sum(r => r.AccessDeniedCount);
+        int totalIoErr = _reports.Values.Sum(r => r.IoErrorCount);
+
+        if (SettingsStore.IsSettingsCorrupted)
+        {
+            return en
+                ? $"Config Error: settings.json is unreadable ({SettingsStore.SettingsLoadError}); cleanup is locked."
+                : $"配置损坏保护：settings.json 无法读取（{SettingsStore.SettingsLoadError}），清理执行已锁定。";
+        }
+        if (errZones > 0)
+        {
+            return en
+                ? $"Scan finished with {errZones} zone error(s) and {partialZones} partial zone(s) (latest: {lastZoneLabel}, {lastReport.ElapsedMs} ms)."
+                : $"扫描完成，但存在 {errZones} 个专区扫描出错、{partialZones} 个专区部分受限（最近：{lastZoneLabel}，耗时 {lastReport.ElapsedMs} ms）。";
+        }
+        if (partialZones > 0)
+        {
+            return en
+                ? $"All zones scanned with partial limits ({partialZones} zone(s): access denied {totalDenied}, I/O errors {totalIoErr})."
+                : $"全区扫描结束，存在 {partialZones} 个专区部分受限（权限受限 {totalDenied} / 读取错误 {totalIoErr}）。";
+        }
+        return en
+            ? $"All {ZoneCatalog.All.Count} zones ready ({lastZoneLabel}: {lastReport.ElapsedMs} ms)."
+            : $"全部专区已就绪（{lastZoneLabel}：耗时 {lastReport.ElapsedMs} ms）。";
     }
 
     private async Task ScanSingleZoneAsync(ZoneId zone, bool silent = false, ZoneProcessInfo? preloadedProc = null)
@@ -785,9 +854,11 @@ public partial class MainWindow : Window
         bool IsCurrentOwner() => _zoneScanCts.TryGetValue(zone, out var cur) && ReferenceEquals(cur, cts);
 
         _scanningZones.Add(zone);
+        var sessionEdits = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        _scanSelectionEdits[zone] = sessionEdits;
         string zoneLabel = GetZoneName(zone);
         if (!silent || _currentZone == zone)
-            UpdateBusyIndicators($"正在扫描 {zoneLabel}（只读体检，不阻塞切换）...");
+            UpdateBusyIndicators(Loc.IsEnglish ? $"Scanning {zoneLabel} (read-only audit)..." : $"正在扫描 {zoneLabel}（只读体检，不阻塞切换）...");
         else
             UpdateBusyIndicators();
 
@@ -823,13 +894,14 @@ public partial class MainWindow : Window
                 _procCache[zone] = report.ProcessInfo;
             }
 
-            if (prevSelectedKeys != null)
+            // Merge selections: user live toggles made DURING this background scan ALWAYS override the pre-scan snapshot!
+            foreach (var c in report.Candidates)
             {
-                foreach (var c in report.Candidates)
-                {
-                    if (c.CanSelect && prevSelectedKeys.Contains(c.StableKey))
-                        c.IsSelected = true;
-                }
+                if (!c.CanSelect) continue;
+                if (sessionEdits.TryGetValue(c.StableKey, out bool liveUserChoice))
+                    c.IsSelected = liveUserChoice;
+                else if (prevSelectedKeys != null && prevSelectedKeys.Contains(c.StableKey))
+                    c.IsSelected = true;
             }
 
             _reports[zone] = report;
@@ -840,10 +912,11 @@ public partial class MainWindow : Window
             if (_currentZone == zone)
                 ApplyCurrentReportToView();
 
-            string statusSuffix = report.Status == ScanStatus.Partial ? $"（权限受限 {report.AccessDeniedCount} 处）" : "";
             finalStatusMsg = _scanningZones.Count <= 1
-                ? $"全部专区已就绪（{zoneLabel}：耗时 {report.ElapsedMs} ms{statusSuffix}）。"
-                : $"{zoneLabel} 扫描完成，其余专区仍在后台扫描中...";
+                ? BuildAllZonesSummaryStatus(zoneLabel, report)
+                : (Loc.IsEnglish
+                    ? $"{zoneLabel} scan finished; remaining zones scanning in background..."
+                    : $"{zoneLabel} 扫描完成，其余专区仍在后台扫描中...");
         }
         catch (OperationCanceledException)
         {
@@ -852,13 +925,14 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             if (IsCurrentOwner())
-                finalStatusMsg = $"{zoneLabel} 扫描出错：{ex.Message}";
+                finalStatusMsg = Loc.IsEnglish ? $"{zoneLabel} scan error: {ex.Message}" : $"{zoneLabel} 扫描出错：{ex.Message}";
         }
         finally
         {
             if (IsCurrentOwner())
             {
                 _zoneScanCts.Remove(zone);
+                _scanSelectionEdits.Remove(zone);
                 _scanningZones.Remove(zone);
                 UpdateBusyIndicators(finalStatusMsg);
             }
@@ -1212,6 +1286,12 @@ public partial class MainWindow : Window
 
     private void UpdateCleanButtonState()
     {
+        if (SettingsStore.IsSettingsCorrupted)
+        {
+            BtnCleanSelected.IsEnabled = false;
+            BtnCleanSelected.Content = Loc.IsEnglish ? "Config Locked" : "配置损坏已锁定";
+            return;
+        }
         if (_isCleaning || _scanningZones.Contains(_currentZone) || !_reports.TryGetValue(_currentZone, out var rep))
         {
             BtnCleanSelected.IsEnabled = false;
@@ -1262,7 +1342,10 @@ public partial class MainWindow : Window
         await Task.WhenAll(ZoneCatalog.All.Select(def =>
             ScanSingleZoneAsync(def.Id, silent: true, preloadedProc: procs[def.Id])));
         ApplyCurrentReportToView();
-        UpdateBusyIndicators($"全部 {ZoneCatalog.All.Count} 个专区并行扫描完成。可随时瞬间切换专区并勾选清理。");
+        if (_reports.TryGetValue(_currentZone, out var curRep))
+            UpdateBusyIndicators(BuildAllZonesSummaryStatus(GetZoneName(_currentZone), curRep));
+        else
+            UpdateBusyIndicators(Loc.IsEnglish ? $"Finished scanning all {ZoneCatalog.All.Count} zones." : $"全部 {ZoneCatalog.All.Count} 个专区并行扫描完成。");
     }
 
     private void Filter_Changed(object sender, RoutedEventArgs e)
@@ -1297,7 +1380,12 @@ public partial class MainWindow : Window
         else RbFilterOffline.IsChecked = true;
     }
 
-    private void ItemCheckbox_Changed(object sender, RoutedEventArgs e) => UpdateCleanButtonState();
+    private void ItemCheckbox_Changed(object sender, RoutedEventArgs e)
+    {
+        if (sender is CheckBox cb && cb.DataContext is CleanCandidate cand)
+            RecordUserSelectionEdit(_currentZone, cand.StableKey, cand.IsSelected);
+        UpdateCleanButtonState();
+    }
 
     private void BtnSelectSafe_Click(object sender, RoutedEventArgs e)
     {
@@ -1305,12 +1393,17 @@ public partial class MainWindow : Window
         int cnt = 0;
         foreach (var c in visible)
         {
-            if (c.Tier == CleanTier.SafeOnline && c.CanSelect) { c.IsSelected = true; cnt++; }
+            if (c.Tier == CleanTier.SafeOnline && c.CanSelect)
+            {
+                c.IsSelected = true;
+                RecordUserSelectionEdit(_currentZone, c.StableKey, true);
+                cnt++;
+            }
         }
         UpdateCleanButtonState();
         TxtStatusLine.Text = cnt > 0
-            ? $"已勾选当前视图中 {cnt} 项绿区在线安全缓存（不含被筛选隐藏的项目）。"
-            : "当前视图中暂无可勾选的绿区在线安全项。";
+            ? (Loc.IsEnglish ? $"Selected {cnt} Green Safe Online item(s) in current view." : $"已勾选当前视图中 {cnt} 项绿区在线安全缓存（不含被筛选隐藏的项目）。")
+            : (Loc.IsEnglish ? "No selectable Green Safe Online items in current view." : "当前视图中暂无可勾选的绿区在线安全项。");
     }
 
     private void BtnSelectRecommended_Click(object sender, RoutedEventArgs e)
@@ -1319,18 +1412,27 @@ public partial class MainWindow : Window
         int cnt = 0;
         foreach (var c in visible)
         {
-            if (c.IsRecommended && c.CanSelect) { c.IsSelected = true; cnt++; }
+            if (c.IsRecommended && c.CanSelect)
+            {
+                c.IsSelected = true;
+                RecordUserSelectionEdit(_currentZone, c.StableKey, true);
+                cnt++;
+            }
         }
         UpdateCleanButtonState();
         TxtStatusLine.Text = cnt > 0
-            ? $"已勾选当前视图中 {cnt} 项高置信推荐清理项（大目录均走 Windows 回收站，点击右侧主按钮确认后执行）。"
-            : "当前视图中暂无额外高置信推荐项。";
+            ? (Loc.IsEnglish ? $"Selected {cnt} high-confidence recommended item(s)." : $"已勾选当前视图中 {cnt} 项高置信推荐清理项（大目录均走 Windows 回收站，点击右侧主按钮确认后执行）。")
+            : (Loc.IsEnglish ? "No additional high-confidence items in current view." : "当前视图中暂无额外高置信推荐项。");
     }
 
     private void BtnClearSelection_Click(object sender, RoutedEventArgs e)
     {
         if (!_reports.TryGetValue(_currentZone, out var rep)) return;
-        foreach (var c in rep.Candidates) c.IsSelected = false;
+        foreach (var c in rep.Candidates)
+        {
+            c.IsSelected = false;
+            RecordUserSelectionEdit(_currentZone, c.StableKey, false);
+        }
         UpdateCleanButtonState();
     }
 
@@ -1388,7 +1490,20 @@ public partial class MainWindow : Window
 
         if (!Directory.Exists(targetPath) && !File.Exists(targetPath))
         {
-            MessageBox.Show(this, $"目标路径不存在：{targetPath}", "空间雷达", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this,
+                Loc.IsEnglish ? $"Target path does not exist: {targetPath}" : $"目标路径不存在：{targetPath}",
+                Loc.IsEnglish ? "Space Radar" : "空间雷达", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        // Block opening Space Radar on NTFS junctions/symlinks (e.g. "junction skipped" candidate rows) so we never follow reparse targets!
+        if (targetPath.TrimEnd('\\', '/').Length > 3 && SafetyGuard.HasReparsePointInChain(targetPath))
+        {
+            MessageBox.Show(this,
+                Loc.IsEnglish
+                    ? $"Target path or its ancestor is an NTFS junction/symlink and will not be traversed:\n{targetPath}"
+                    : $"目标目录或其祖先链包含 NTFS 目录联接/符号链接，按只读安全红线禁止穿越枚举：\n{targetPath}",
+                Loc.IsEnglish ? "Junction Protection" : "联接安全保护", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
@@ -1401,39 +1516,53 @@ public partial class MainWindow : Window
     private async void BtnQuickCleanAllSafe_Click(object sender, RoutedEventArgs e)
     {
         if (_isCleaning || _scanningZones.Count > 0) return;
+        bool en = Loc.IsEnglish;
+        SettingsStore.ReloadFromDisk();
+        if (SettingsStore.IsSettingsCorrupted)
+        {
+            MessageBox.Show(this,
+                en ? $"settings.json is corrupted ({SettingsStore.SettingsLoadError}); cleanup is locked." : $"配置文件 settings.json 已损坏（{SettingsStore.SettingsLoadError}），清理操作已锁定。",
+                en ? "Protection Lock" : "配置保护锁定", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
 
         var allSafe = new List<(ZoneId Zone, CleanCandidate Item)>();
         foreach (var def in ZoneCatalog.All.Where(d => !d.IsReadOnlyZone))
         {
             if (!_reports.TryGetValue(def.Id, out var rep)) continue;
-            foreach (var c in rep.Candidates.Where(x => x.Tier == CleanTier.SafeOnline && x.CanSelect && !x.IsReadOnlyDiagnostic))
+            foreach (var c in rep.Candidates.Where(x => x.Tier == CleanTier.SafeOnline && x.CanSelect && !x.IsReadOnlyDiagnostic && !x.IsCautionAlert))
                 allSafe.Add((def.Id, c));
         }
 
         if (allSafe.Count == 0)
         {
-            MessageBox.Show(this, "当前所有专区的绿区在线安全缓存均为 0，无需清理。", "一键清理全区绿区", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this,
+                en ? "All writable zones have 0 Green Safe Online cache items to clean." : "当前所有专区的绿区在线安全缓存均为 0，无需清理。",
+                en ? "Clean All Green" : "一键清理全区绿区", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
         long totalBytes = allSafe.Sum(x => x.Item.SizeBytes);
-        var sb = new StringBuilder();
-        sb.AppendLine($"即将一键清理全部可写专区的【绿区 · 在线安全】项目（共 {allSafe.Count} 项，预计释放 {CleanCandidate.FormatBytes(totalBytes)}）：");
-        sb.AppendLine();
-        foreach (var (z, it) in allSafe.Take(14))
-            sb.AppendLine($"• [{GetZoneName(z)}] [{it.SizeText}] {it.Title}");
-        if (allSafe.Count > 14) sb.AppendLine($"... 等共 {allSafe.Count} 项");
-        sb.AppendLine();
-        sb.AppendLine("安全承诺：仅清理绿区安全项（绝不碰只读诊断区、黄区工作区、蓝区离线缓存与红区）；绝不关闭运行中的 AI 桌面端，安装包残留与临时目录均移入 Windows 回收站。");
-
-        if (MessageBox.Show(this, sb.ToString(), "确认一键清理全区绿区", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
-            return;
+        var confirmRows = allSafe.Select(x => (GetZoneName(x.Zone), x.Item, false)).ToList();
+        bool okConfirm = GlassDialogs.ShowCleanConfirmDialog(
+            this,
+            en ? "Confirm Clean All Green Safe Caches" : "确认一键清理全区绿区",
+            en
+                ? $"Review all {allSafe.Count} Green Safe Online item(s) across writable zones (estimated {CleanCandidate.FormatBytes(totalBytes)}):"
+                : $"即将一键清理全部可写专区的【绿区 · 在线安全】项目（共 {allSafe.Count} 项，预计处理 {CleanCandidate.FormatBytes(totalBytes)}），请核对完整清单：",
+            en
+                ? "Safety Promise: Only Green Safe items are cleaned (never touches Read-Only zones, Yellow workspaces, Blue offline caches, Redlines, or .gemini/antigravity/scratch). Never kills running AI apps; installer residuals and temp dirs go to Windows Recycle Bin."
+                : "安全承诺：仅清理绿区安全项（绝不碰只读诊断区、黄区工作区、蓝区离线缓存、红区及 .gemini/antigravity/scratch 源码工作区）；绝不关闭运行中的 AI 桌面端，安装包残留与临时目录均移入 Windows 回收站。",
+            confirmRows,
+            hiddenCount: 0);
+        if (!okConfirm) return;
 
         _isCleaning = true;
-        UpdateBusyIndicators($"正在跨区执行绿区安全清理（共 {allSafe.Count} 项）...");
+        UpdateBusyIndicators(en ? $"Cleaning Green safe caches ({allSafe.Count} items)..." : $"正在跨区执行绿区安全清理（共 {allSafe.Count} 项）...");
         try
         {
             long grandFreed = 0;
+            long grandRecycled = 0;
             int grandOk = 0;
             int grandBlocked = 0;
             var touchedZones = allSafe.Select(x => x.Zone).Distinct().ToList();
@@ -1449,7 +1578,9 @@ public partial class MainWindow : Window
                         var outcome = SafetyGuard.ExecuteCandidate(it);
                         audit.Outcomes.Add(outcome);
                         audit.TotalFreedBytes += outcome.FreedBytes;
+                        audit.TotalRecycledBytes += outcome.RecycledBytes;
                         grandFreed += outcome.FreedBytes;
+                        grandRecycled += outcome.RecycledBytes;
                         if (outcome.Succeeded) grandOk++;
                         if (outcome.Blocked) grandBlocked++;
                         Dispatcher.Invoke(() =>
@@ -1462,24 +1593,29 @@ public partial class MainWindow : Window
                 }
             });
 
+            SettingsStore.RecordCumulativeTotals(grandFreed, grandRecycled);
             RefreshCumulativeFreed();
             RefreshDiskSpace();
             _ = RefreshRecycleBinAsync();
             _isCleaning = false;
-            UpdateBusyIndicators($"全区绿区清理完成：成功 {grandOk} 项，拦截/跳过 {grandBlocked} 项，共释放 {CleanCandidate.FormatBytes(grandFreed)}。");
+            UpdateBusyIndicators(en
+                ? $"Green cleanup complete: {grandOk} OK, {grandBlocked} blocked/skipped, freed {CleanCandidate.FormatBytes(grandFreed)}, recycled {CleanCandidate.FormatBytes(grandRecycled)}."
+                : $"全区绿区清理完成：成功 {grandOk} 项，拦截/跳过 {grandBlocked} 项，直接释放 {CleanCandidate.FormatBytes(grandFreed)}，移入回收站 {CleanCandidate.FormatBytes(grandRecycled)}。");
 
             await Task.WhenAll(touchedZones.Select(z => ScanSingleZoneAsync(z, silent: true)));
             ApplyCurrentReportToView();
 
             MessageBox.Show(this,
-                $"全区绿区一键清理已完成！\n\n• 涉及专区：{touchedZones.Count} 个\n• 成功：{grandOk} 项\n• 拦截/跳过：{grandBlocked} 项\n• 共释放/移入回收站：{CleanCandidate.FormatBytes(grandFreed)}",
-                "全区绿区清理完成", MessageBoxButton.OK, MessageBoxImage.Information);
+                en
+                    ? $"All-zone Green cleanup completed!\n\n• Zones touched: {touchedZones.Count}\n• Succeeded: {grandOk}\n• Blocked / Skipped: {grandBlocked}\n• Permanently freed now: {CleanCandidate.FormatBytes(grandFreed)}\n• Sent to Recycle Bin (freed when emptied): {CleanCandidate.FormatBytes(grandRecycled)}"
+                    : $"全区绿区一键清理已完成！\n\n• 涉及专区：{touchedZones.Count} 个\n• 成功：{grandOk} 项\n• 拦截/跳过：{grandBlocked} 项\n• 已立即释放磁盘空间：{CleanCandidate.FormatBytes(grandFreed)}\n• 已移入回收站（清空回收站后释放）：{CleanCandidate.FormatBytes(grandRecycled)}",
+                en ? "Green Cleanup Complete" : "全区绿区清理完成", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex)
         {
             _isCleaning = false;
-            UpdateBusyIndicators($"跨区清理异常：{ex.Message}");
-            MessageBox.Show(this, ex.Message, "清理出错", MessageBoxButton.OK, MessageBoxImage.Error);
+            UpdateBusyIndicators(en ? $"Cleanup error: {ex.Message}" : $"跨区清理异常：{ex.Message}");
+            MessageBox.Show(this, ex.Message, en ? "Cleanup Error" : "清理出错", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -1551,32 +1687,40 @@ public partial class MainWindow : Window
     private async void BtnCleanSelected_Click(object sender, RoutedEventArgs e)
     {
         if (_isCleaning || _scanningZones.Contains(_currentZone) || !_reports.TryGetValue(_currentZone, out var rep)) return;
-        var selected = rep.Candidates.Where(c => c.IsSelected && c.CanSelect).ToList();
+        bool en = Loc.IsEnglish;
+        SettingsStore.ReloadFromDisk();
+        if (SettingsStore.IsSettingsCorrupted)
+        {
+            MessageBox.Show(this,
+                en ? $"settings.json is corrupted ({SettingsStore.SettingsLoadError}); cleanup is locked." : $"配置文件 settings.json 已损坏（{SettingsStore.SettingsLoadError}），清理操作已锁定。",
+                en ? "Protection Lock" : "配置保护锁定", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        var selected = rep.Candidates.Where(c => c.IsSelected && c.CanSelect && !c.IsReadOnlyDiagnostic && !c.IsCautionAlert).ToList();
         if (selected.Count == 0) return;
 
         var visibleSet = (GridCandidates.ItemsSource as IEnumerable<CleanCandidate>)?.ToHashSet() ?? new HashSet<CleanCandidate>();
         int hiddenSelected = selected.Count(c => !visibleSet.Contains(c));
-
         long totalBytes = selected.Sum(c => c.SizeBytes);
-        var sb = new StringBuilder();
-        sb.AppendLine($"即将清理【{GetZoneName(_currentZone)}】已勾选的 {selected.Count} 项（预计释放 {CleanCandidate.FormatBytes(totalBytes)}）：");
-        if (hiddenSelected > 0)
-            sb.AppendLine($"注意：其中 {hiddenSelected} 项当前处于筛选/搜索隐藏状态，请确认下方完整清单。");
-        sb.AppendLine();
-        foreach (var s in selected.Take(12))
-        {
-            sb.AppendLine($"• [{s.SizeText}] {s.Title}");
-            sb.AppendLine($"   方式：{s.ActionHint}");
-        }
-        if (selected.Count > 12) sb.AppendLine($"... 等共 {selected.Count} 项");
-        sb.AppendLine();
-        sb.AppendLine("安全承诺：绝不关闭运行中的 AI 桌面端，自动跳过被占用文件与全部目录联接；工作区/归档/安装包残留均移入 Windows 回收站可随时还原。");
+        string zName = GetZoneName(_currentZone);
 
-        var confirm = MessageBox.Show(this, sb.ToString(), "确认执行安全清理", MessageBoxButton.YesNo, MessageBoxImage.Question);
-        if (confirm != MessageBoxResult.Yes) return;
+        var confirmRows = selected.Select(s => (zName, s, !visibleSet.Contains(s))).ToList();
+        bool confirmed = GlassDialogs.ShowCleanConfirmDialog(
+            this,
+            en ? "Confirm Safe Cleanup" : "确认执行安全清理",
+            en
+                ? $"About to clean {selected.Count} selected item(s) in [{zName}] (estimated {CleanCandidate.FormatBytes(totalBytes)}). Review the complete list below:"
+                : $"即将清理【{zName}】已勾选的 {selected.Count} 项（预计处理 {CleanCandidate.FormatBytes(totalBytes)}），请核对下方完整清单：",
+            en
+                ? "Safety Promise: Never closes running AI apps; automatically skips locked files, NTFS junctions, and protected descendants. Workspaces, backups, and installers move safely to Windows Recycle Bin."
+                : "安全承诺：绝不关闭运行中的 AI 桌面端，自动跳过被占用文件、全部 NTFS 联接与受保护后代；工作区/归档/安装包残留均移入 Windows 回收站可随时还原。",
+            confirmRows,
+            hiddenSelected);
+        if (!confirmed) return;
 
         _isCleaning = true;
-        UpdateBusyIndicators($"正在执行清理（共 {selected.Count} 项）...");
+        UpdateBusyIndicators(en ? $"Cleaning {selected.Count} selected item(s)..." : $"正在执行清理（共 {selected.Count} 项）...");
         try
         {
             var audit = new CleanRunAudit
@@ -1592,6 +1736,7 @@ public partial class MainWindow : Window
                     var outcome = SafetyGuard.ExecuteCandidate(item);
                     audit.Outcomes.Add(outcome);
                     audit.TotalFreedBytes += outcome.FreedBytes;
+                    audit.TotalRecycledBytes += outcome.RecycledBytes;
                     Dispatcher.Invoke(() =>
                     {
                         item.StatusText = outcome.Message;
@@ -1601,25 +1746,30 @@ public partial class MainWindow : Window
             });
 
             string logPath = SafetyGuard.WriteAuditLog(audit);
+            SettingsStore.RecordCumulativeTotals(audit.TotalFreedBytes, audit.TotalRecycledBytes);
             RefreshCumulativeFreed();
             _ = RefreshRecycleBinAsync();
-            TxtLastAuditHint.Text = $"最新日志：{Path.GetFileName(logPath)}";
+            TxtLastAuditHint.Text = en ? $"Latest log: {Path.GetFileName(logPath)}" : $"最新日志：{Path.GetFileName(logPath)}";
             int okCnt = audit.Outcomes.Count(o => o.Succeeded);
             int blockedCnt = audit.Outcomes.Count(o => o.Blocked);
 
             _isCleaning = false;
-            UpdateBusyIndicators($"清理完成：成功 {okCnt} 项，拦截/跳过 {blockedCnt} 项，释放/移入回收站 {CleanCandidate.FormatBytes(audit.TotalFreedBytes)}。");
+            UpdateBusyIndicators(en
+                ? $"Cleanup done: {okCnt} OK, {blockedCnt} blocked/skipped, freed {CleanCandidate.FormatBytes(audit.TotalFreedBytes)}, recycled {CleanCandidate.FormatBytes(audit.TotalRecycledBytes)}."
+                : $"清理完成：成功 {okCnt} 项，拦截/跳过 {blockedCnt} 项，直接释放 {CleanCandidate.FormatBytes(audit.TotalFreedBytes)}，移入回收站 {CleanCandidate.FormatBytes(audit.TotalRecycledBytes)}。");
 
             await ScanSingleZoneAsync(_currentZone);
             MessageBox.Show(this,
-                $"本次清理已完成！\n\n• 成功：{okCnt} 项\n• 拦截/跳过：{blockedCnt} 项\n• 释放/移入回收站：{CleanCandidate.FormatBytes(audit.TotalFreedBytes)}\n• 审计日志：{logPath}",
-                "清理完成", MessageBoxButton.OK, MessageBoxImage.Information);
+                en
+                    ? $"Cleanup completed!\n\n• Succeeded: {okCnt}\n• Blocked / Skipped: {blockedCnt}\n• Permanently freed now: {CleanCandidate.FormatBytes(audit.TotalFreedBytes)}\n• Sent to Recycle Bin (freed when emptied): {CleanCandidate.FormatBytes(audit.TotalRecycledBytes)}\n• Audit log: {logPath}"
+                    : $"本次清理已完成！\n\n• 成功：{okCnt} 项\n• 拦截/跳过：{blockedCnt} 项\n• 已立即释放磁盘空间：{CleanCandidate.FormatBytes(audit.TotalFreedBytes)}\n• 已移入回收站（清空回收站后释放）：{CleanCandidate.FormatBytes(audit.TotalRecycledBytes)}\n• 审计日志：{logPath}",
+                en ? "Cleanup Complete" : "清理完成", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex)
         {
             _isCleaning = false;
-            UpdateBusyIndicators($"执行异常：{ex.Message}");
-            MessageBox.Show(this, ex.Message, "清理出错", MessageBoxButton.OK, MessageBoxImage.Error);
+            UpdateBusyIndicators(en ? $"Execution error: {ex.Message}" : $"执行异常：{ex.Message}");
+            MessageBox.Show(this, ex.Message, en ? "Cleanup Error" : "清理出错", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -1673,7 +1823,11 @@ public partial class MainWindow : Window
 
     private void BtnOverviewDashboard_Click(object sender, RoutedEventArgs e)
     {
-        GlassDialogs.ShowCrossZoneOverviewDialog(this, _reports, targetZone => SwitchToZoneInstant(targetZone));
+        GlassDialogs.ShowCrossZoneOverviewDialog(
+            this,
+            _reports,
+            targetZone => SwitchToZoneInstant(targetZone),
+            async changedZone => await ScanSingleZoneAsync(changedZone, silent: true));
     }
 
     private void SyncThemeButtonAndVisuals()
@@ -1697,9 +1851,7 @@ public partial class MainWindow : Window
     {
         string nextTheme = ThemeManager.IsDark ? "light" : "dark";
         ThemeManager.ApplyTheme(nextTheme);
-        var s = SettingsStore.Load();
-        s.UiTheme = nextTheme;
-        SettingsStore.Save(s);
+        SettingsStore.TryUpdateAndSave(s => s.UiTheme = nextTheme, out _);
         SyncThemeButtonAndVisuals();
         TxtStatusLine.Text = Loc.IsEnglish
             ? $"Switched theme to {(ThemeManager.IsDark ? "Midnight Aurora Dark" : "Glacier Light")}."
@@ -1740,7 +1892,7 @@ public partial class MainWindow : Window
             Id = "act:overview",
             Category = en ? "View" : "视图",
             Title = en ? "Open Cross-Zone Overview & Top 10" : "打开跨区总览与 Top 10 空间大户",
-            Subtitle = en ? "Compare all 7 zones side-by-side" : "一览 7 大 AI 生态总占用与前 10 大空间大户",
+            Subtitle = en ? $"Compare all {ZoneCatalog.All.Count} zones side-by-side" : $"一览 {ZoneCatalog.All.Count} 大专区总占用与前 10 大空间大户",
             Shortcut = "Ctrl+D",
             SearchKeywords = "dashboard overview top10 总览 大户",
             CanExecute = () => !_isCleaning,
@@ -1758,12 +1910,23 @@ public partial class MainWindow : Window
         });
         cmds.Add(new PaletteCommandItem
         {
+            Id = "act:scan-current",
+            Category = en ? "Scan" : "扫描",
+            Title = en ? "Rescan Current Zone" : "重新扫描当前专区",
+            Subtitle = en ? "Refresh the currently open zone immediately" : "立即重新扫描当前打开的专区",
+            Shortcut = "F5",
+            SearchKeywords = "rescan current zone refresh 重扫 刷新 当前",
+            CanExecute = () => !_isCleaning && !_scanningZones.Contains(_currentZone),
+            Execute = () => BtnRescanZone_Click(this, new RoutedEventArgs())
+        });
+        cmds.Add(new PaletteCommandItem
+        {
             Id = "act:scan-all",
             Category = en ? "Scan" : "扫描",
-            Title = en ? "Rescan All 7 Zones in Parallel" : "一键并行重新扫描全部 7 个专区",
-            Subtitle = en ? "Read-only parallel audit across every AI zone" : "全区只读高速并行体检",
-            Shortcut = "F5",
-            SearchKeywords = "rescan scan all 扫描 刷新",
+            Title = en ? $"Rescan All {ZoneCatalog.All.Count} Zones in Parallel" : $"一键并行重新扫描全部 {ZoneCatalog.All.Count} 个专区",
+            Subtitle = en ? "Read-only parallel audit across every zone" : "全区只读高速并行体检",
+            Shortcut = "Ctrl+Shift+R",
+            SearchKeywords = "rescan scan all 扫描 刷新 全区",
             CanExecute = () => !_isCleaning && _scanningZones.Count == 0,
             Execute = () => BtnScanAllZones_Click(this, new RoutedEventArgs())
         });
@@ -1859,6 +2022,7 @@ public partial class MainWindow : Window
             if (c.Tier == CleanTier.OfflineCache && c.CanSelect && !c.IsReadOnlyDiagnostic)
             {
                 c.IsSelected = true;
+                RecordUserSelectionEdit(_currentZone, c.StableKey, true);
                 cnt++;
             }
         }
@@ -1957,9 +2121,7 @@ public partial class MainWindow : Window
     {
         string nextLang = Loc.IsEnglish ? "zh-CN" : "en-US";
         Loc.SetLanguage(nextLang);
-        var s = SettingsStore.Load();
-        s.UiLanguage = nextLang;
-        SettingsStore.Save(s);
+        SettingsStore.TryUpdateAndSave(s => s.UiLanguage = nextLang, out _);
         ApplyLocalization();
     }
 
@@ -2000,8 +2162,8 @@ public partial class MainWindow : Window
     private void BtnShowRedlines_Click(object sender, RoutedEventArgs e)
     {
         string msg = Loc.IsEnglish
-            ? "[7-Zone Engine-Authorized Hard Redlines & Dual-Layer Guard]\n\n" +
-              "1. Antigravity: Never touches conversations DB, .gemini/config, .env, auth storage (Network/LocalStorage/IndexedDB/Service Worker Database), or active <72h sessions.\n\n" +
+            ? "[8-Zone Engine-Authorized Hard Redlines & Dual-Layer Guard]\n\n" +
+              "1. Antigravity: Never touches conversations DB, .gemini/antigravity/scratch (default user project & Git workspace), .gemini/config, .env, auth storage (Network/LocalStorage/IndexedDB/Service Worker Database), or active <72h sessions.\n\n" +
               "2. GPT / Codex: Never touches %USERPROFILE%\\.codex & SQLite DBs (O(1) telemetry only), MSIX package, runtimes, or .codex junction targets.\n\n" +
               "3. DeepSeek Harness: Never touches .dsh/profiles, dsh-runtimes, skills junctions, sessions, .credentials.yaml, or auth storage.\n\n" +
               "4. Claude Code (Strict Read-Only): 0 deletable candidates; protects file-history rollback copies, shell-snapshots, projects & credentials.\n\n" +
@@ -2012,7 +2174,7 @@ public partial class MainWindow : Window
               "9. Global Iron Laws: Unified executor gate validates (Zone, Action, Path); FOF_WANTNUKEWARNING prevents silent permanent-delete fallback; OS roots & .ssh/.gnupg/.aws/.kube/Documents/Desktop permanently protected; full ancestor-chain junction checks; zero process killing."
             : "【八专区引擎级硬红线保护（双层实时校验 + 执行器授权闸门）】\n\n" +
               "1. Antigravity 专区\n" +
-              "   • 永不触碰：conversations 主对话库、.gemini/config、.env、登录态 Network/LocalStorage/IndexedDB/Service Worker Database、最近 72 小时会话产物。\n\n" +
+              "   • 永不触碰：conversations 主对话库、.gemini/antigravity/scratch（默认项目源码与 Git 仓库目录）、.gemini/config、.env、登录态 Network/LocalStorage/IndexedDB/Service Worker Database、最近 72 小时会话产物。\n\n" +
               "2. GPT / Codex 专区（ChatGPT 桌面端）\n" +
               "   • 永不触碰：%USERPROFILE%\\.codex 全目录与全部 SQLite 数据库（仅 O(1) 只读诊断）、MSIX 包目录、runtimes、.codex 全部联接目标及含联接目录。\n\n" +
               "3. DeepSeek Harness 专区\n" +
