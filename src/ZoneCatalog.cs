@@ -257,6 +257,26 @@ public static class ZoneCatalog
                 }
                 return LocalApp;
             }
+        },
+        new()
+        {
+            Id = ZoneId.SystemDrives,
+            Slug = "system-drives",
+            DisplayName = "C 盘与全盘智能体检",
+            DisplayNameEn = "C: & All Drives Audit",
+            ShortName = "C 盘与全盘体检",
+            ShortNameEn = "C: & All Drives",
+            Subtitle = "智能区分「可安全清理」与「系统高危警戒」：绿区清用户态 Temp / 崩溃转储 / WER / DirectX 与 GPU 着色器缓存；黄区谨慎识别下载大安装包与授权工作区过期构建目录；警戒雷达实时监控全盘低空间及 WinSxS / hiberfil / Installer 等不可手删大户并附官方安全命令。",
+            SubtitleEn = "Smartly separates safe cleanup from OS caution alerts: Green sweeps trusted user Temp/CrashDumps/WER/DirectX & GPU shader caches; Yellow flags large Downloads installers & marker-gated build outputs (Recycle Bin); Caution Radar monitors low-space drives and WinSxS/hiberfil/Installer with official CLI commands.",
+            AccentHex = "#EA580C",
+            IconBgHex = "#FFEDD5",
+            DarkAccentHex = "#FB923C",
+            DarkIconBgHex = "#451F0F",
+            IconPathData = "M2,4.5 H12 V9.5 H2 Z M4,7 H6 M9.5,7 H10.2",
+            IconFillMode = false,
+            ProcessNames = Array.Empty<string>(),
+            DetectInstalled = () => true,
+            ResolveDefaultRadarPath = _ => SafetyGuard.SystemDriveRoot
         }
     };
 

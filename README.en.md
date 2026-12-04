@@ -1,4 +1,4 @@
-# AI Cleaner for Windows v3.3
+# AI Cleaner for Windows v3.4
 
 [简体中文](./README.md) | English
 
@@ -12,16 +12,14 @@ A native `.NET 10 + WPF` **Dual-Theme Liquid Glass (Glacier Light × Midnight Au
 
 ---
 
-## What's New in v3.3
+## What's New in v3.4 — System C: & Multi-Drive Smart Audit (8 Zones)
 
-- **Dual-Theme Liquid Glass (`Ctrl+T`)**: Instant zero-restart switching between **Glacier Light** and **Midnight Aurora Dark** powered by `DynamicResource` design tokens, 1px specular top highlights, and native Windows 11 DWM caption/border/corner synchronization across all windows and dialogs.
-- **Interactive Squarified Treemap & Clickable Breadcrumbs**: Toggle between visual **Treemap** and **List View** inside Space Radar with zero redundant rescans, hover telemetry, double-click folder drill-down, and **drag-and-drop any local folder** directly onto the window (pre-validated to block UNC/network paths before filesystem access).
-- **Global Command Palette (`Ctrl+K`)**: Keyboard-first fuzzy launcher for all 7 AI zones, parallel rescans, Space Radar, theme/language toggles, history trends, settings backups, and user-initiated GitHub release check (zero background telemetry).
-- **2026 AI Developer Cache Expansion + Official CLI Copy Chips**:
-  - **Claude Zone (Strict Read-Only)**: Audits **Claude Desktop `vm_bundles`** (often 10–20 GB), Electron caches, and `.local\share\claude\versions`.
-  - **AI Toolchains Zone**: Adds expired `NuGet HTTP v3-cache` & `go-build` to safe green sweeps; adds read-only radar for **Bun**, **PyTorch**, **Cargo**, **Gradle**, **NuGet packages**, and **Go modcache** with one-click copy of official safe CLI commands (`pnpm store prune`, `bun pm cache rm`, `ollama list`, `hf cache delete`, `dotnet nuget locals all --clear`, `wsl --shutdown`).
-- **History Space-Freed Trend Chart & Transactional Config Import/Export**: Visual bar chart of the last 12 cleanup runs plus fail-closed JSON settings backup export/import.
-- **84 Built-In Self-Tests (`--self-test`)**: Verifies dual-theme/i18n parity, Squarified Treemap math, UNC drop guard, hostile config import rejection, executor gates, and 7-zone contracts.
+- **New 8th Zone: System C: & All Drives (`system-drives`)**: Inspired by `Winapp2`, `BleachBit`, `Roomy`, `Kondo`, and `dev-cleaner` safety principles, clearly distinguishing **Safe to Clean**, **Manual Recycle**, and **High-Risk Caution Alerts**:
+  - **Green Safe Online**: Hardcoded trusted user-space caches only (`LocalAppData\Temp`, `CrashDumps`, `WER`, `D3DSCache`, NVIDIA/AMD/Intel GPU shader caches) with hard minimum retention floors and full junction checks — **never trusts redirected `%TEMP%` environment variables**.
+  - **Yellow Manual Recycle Bin**: Shallow detection of old `.msi`/`.msix`/`.appx` installers and explicitly flagged large `.exe`/`.iso` files in real `Downloads` (never auto-recommended), plus cross-drive marker-gated build outputs (`node_modules`, `.next`, `target`, `obj` with `project.assets.json` — `bin` excluded) inside authorized workspaces; enforces `FOF_WANTNUKEWARNING` to prevent silent permanent-delete fallback.
+  - **Orange-Red Caution Alerts (0 Auto-Deletes)**: Live low-space drive alerts, O(1) Win32 metadata probes for `hiberfil.sys` / `pagefile.sys` / `swapfile.sys`, and explicit OS caution items for `WinSxS`, `Windows\Installer`, `ProgramData\Package Cache`, `Windows.old`, `SoftwareDistribution\Download`, and `DeliveryOptimization` with one-click copy of official safe commands.
+- **Interactive All-Drives Sidebar Health Panel**: Lists every local fixed drive (`C:`, `D:`, `E:`, `F:`...) with color-coded health bars — **click any drive row to open its read-only Squarified Treemap immediately**.
+- **Dual-Theme Liquid Glass (`Ctrl+T`), `Ctrl+K` Command Palette, Drag-and-Drop Treemap, History Trend Chart, Transactional Settings Import/Export & 93 Built-In Self-Tests (`--self-test`)**.
 
 ---
 

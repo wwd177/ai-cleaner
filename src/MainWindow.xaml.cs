@@ -238,7 +238,6 @@ public partial class MainWindow : Window
         TxtChooseZone.Text = Loc.T("ChooseZone");
         TxtBtnScanAll.Text = Loc.T("BtnScanAll");
         TxtDiskTitle.Text = Loc.T("DiskTitle");
-        TxtDriveCLabel.Text = Loc.T("DriveC");
         TxtRecycleLabel.Text = Loc.T("RecycleBin");
         TxtBtnHistory.Text = Loc.T("BtnHistory");
         TxtBtnSettings.Text = Loc.T("BtnSettings");
@@ -420,8 +419,8 @@ public partial class MainWindow : Window
             bench.AppendLine($"Scan_{def.Slug}_ms={swScan.ElapsedMilliseconds}");
         }
 
-        // Measure pure UI switching latency across all 7 zones!
-        foreach (var z in new[] { ZoneId.GptCodex, ZoneId.DeepSeekHarness, ZoneId.ClaudeCode, ZoneId.AiToolchains, ZoneId.AiIdes, ZoneId.LocalAiEcosystem, ZoneId.Antigravity, ZoneId.GptCodex })
+        // Measure pure UI switching latency across all 8 zones!
+        foreach (var z in new[] { ZoneId.GptCodex, ZoneId.DeepSeekHarness, ZoneId.ClaudeCode, ZoneId.AiToolchains, ZoneId.AiIdes, ZoneId.LocalAiEcosystem, ZoneId.SystemDrives, ZoneId.Antigravity, ZoneId.GptCodex })
         {
             var swSwitch = Stopwatch.StartNew();
             SwitchToZoneInstant(z);
@@ -468,6 +467,12 @@ public partial class MainWindow : Window
             UpdateLayout();
             await Task.Delay(120);
             SaveVisualPng(Path.Combine(outDir, "glass-gpt-codex-dark.png"));
+
+            SwitchToZoneInstant(ZoneId.SystemDrives);
+            if (GridCandidates.Items.Count > 0) GridCandidates.SelectedIndex = 0;
+            UpdateLayout();
+            await Task.Delay(120);
+            SaveVisualPng(Path.Combine(outDir, "glass-system-drives-dark.png"));
         }
         finally
         {
@@ -584,48 +589,72 @@ public partial class MainWindow : Window
     {
         try
         {
-            var c = new DriveInfo("C");
-            if (c.IsReady)
-            {
-                double freeGb = c.AvailableFreeSpace / (1024.0 * 1024 * 1024);
-                double totalGb = c.TotalSize / (1024.0 * 1024 * 1024);
-                double usedPct = (1.0 - freeGb / totalGb) * 100.0;
-                bool low = freeGb < 30.0 || usedPct >= 88.0;
-                TxtDriveC.Text = Loc.IsEnglish
-                    ? (low ? $"Low · {freeGb:F1} GB free" : $"{freeGb:F1} GB free")
-                    : (low ? $"偏紧 · 余 {freeGb:F1} GB" : $"余 {freeGb:F1} GB");
-                TxtDriveC.Foreground = low ? (ThemeManager.IsDark ? BrAmberTextDark : BrAmberText) : (Brush)FindResource("InkSecondary");
-                BarDriveC.Value = Math.Clamp(usedPct, 0, 100);
-                BarDriveC.Foreground = low ? BrAmberBar : BrBlueBar;
-            }
-            var dataDrive = DriveInfo.GetDrives()
-                .Where(d => d.DriveType == DriveType.Fixed && d.IsReady &&
-                            !d.Name.StartsWith("C:", StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(d => d.TotalSize)
-                .FirstOrDefault();
+            var settings = SettingsStore.Load();
+            bool en = Loc.IsEnglish;
+            bool dark = ThemeManager.IsDark;
+            string sysRoot = SafetyGuard.SystemDriveRoot;
+            var items = new List<DriveHealthItem>();
 
-            if (dataDrive != null)
+            var drives = DriveInfo.GetDrives()
+                .Where(d => d.DriveType == DriveType.Fixed && d.IsReady)
+                .OrderByDescending(d => d.Name.Equals(sysRoot, StringComparison.OrdinalIgnoreCase))
+                .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase);
+
+            foreach (var d in drives)
             {
-                PanelDrive2.Visibility = Visibility.Visible;
-                string letter = dataDrive.Name.TrimEnd('\\', ':');
-                TxtDrive2Label.Text = Loc.IsEnglish ? $"Drive {letter} (Data)" : $"{letter} 盘 (数据/工作区)";
-                double freeGb = dataDrive.AvailableFreeSpace / (1024.0 * 1024 * 1024);
-                double totalGb = dataDrive.TotalSize / (1024.0 * 1024 * 1024);
-                double usedPct = (1.0 - freeGb / totalGb) * 100.0;
-                bool low = freeGb < 30.0 || usedPct >= 88.0;
-                TxtDriveF.Text = Loc.IsEnglish
-                    ? (low ? $"Low · {freeGb:F1} GB free" : $"{freeGb:F1} GB free")
-                    : (low ? $"偏紧 · 余 {freeGb:F1} GB" : $"余 {freeGb:F1} GB");
-                TxtDriveF.Foreground = low ? (ThemeManager.IsDark ? BrAmberTextDark : BrAmberText) : (Brush)FindResource("InkSecondary");
-                BarDriveF.Value = Math.Clamp(usedPct, 0, 100);
-                BarDriveF.Foreground = low ? BrAmberBar : BrCyanBar;
+                double totalGb = d.TotalSize / (1024.0 * 1024 * 1024);
+                if (totalGb <= 0) continue;
+                double freeGb = d.AvailableFreeSpace / (1024.0 * 1024 * 1024);
+                double usedPct = Math.Clamp((1.0 - freeGb / totalGb) * 100.0, 0, 100);
+                bool isSys = d.Name.Equals(sysRoot, StringComparison.OrdinalIgnoreCase);
+                bool critical = freeGb < Math.Min(15.0, settings.LowSpaceAlertThresholdGB * 0.5) || (100.0 - usedPct) < 10.0;
+                bool low = freeGb < settings.LowSpaceAlertThresholdGB || (100.0 - usedPct) < 15.0;
+                string letter = d.Name.TrimEnd('\\', ':');
+
+                string label = isSys
+                    ? (en ? $"Drive {letter} (OS)" : $"{letter} 盘 (系统)")
+                    : (en ? $"Drive {letter} (Data)" : $"{letter} 盘 (数据)");
+                string freeText = en
+                    ? (critical ? $"Alert · {freeGb:F1} GB" : low ? $"Low · {freeGb:F1} GB" : $"{freeGb:F1} GB free")
+                    : (critical ? $"警戒 · 余 {freeGb:F1} GB" : low ? $"偏紧 · 余 {freeGb:F1} GB" : $"余 {freeGb:F1} GB");
+
+                string barHex = critical ? "#E11D48" : low ? "#F59E0B" : (isSys ? "#2563EB" : "#0EA5E9");
+                string inkHex = critical
+                    ? (dark ? "#FDA4AF" : "#BE123C")
+                    : low
+                        ? (dark ? "#FBBF24" : "#B45309")
+                        : (dark ? "#A6BFE0" : "#3A5373");
+
+                items.Add(new DriveHealthItem
+                {
+                    RootPath = d.Name,
+                    LabelText = label,
+                    FreeText = freeText,
+                    UsedPercent = usedPct,
+                    BarColorHex = barHex,
+                    FreeInkHex = inkHex,
+                    IsLowAlert = low,
+                    ToolTipText = en
+                        ? $"{d.Name} — {freeGb:F1} GB free / {totalGb:F0} GB ({usedPct:F0}% used). Click to inspect with Read-Only Treemap!"
+                        : $"{d.Name} — 剩余 {freeGb:F1} GB / 共 {totalGb:F0} GB（已用 {usedPct:F0}%）。单击立即打开只读 Treemap 空间地图！"
+                });
             }
-            else
-            {
-                PanelDrive2.Visibility = Visibility.Collapsed;
-            }
+
+            ListDrivesHealth.ItemsSource = items;
         }
         catch { }
+    }
+
+    private async void DriveHealthRow_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (_isCleaning) return;
+        if (sender is FrameworkElement fe && fe.Tag is string driveRoot && Directory.Exists(driveRoot))
+        {
+            string letter = driveRoot.TrimEnd('\\', ':');
+            string title = Loc.IsEnglish ? $"Drive {letter}: Full Space Map" : $"{letter} 盘全盘空间雷达";
+            if (GlassDialogs.ShowSpaceMapDialog(this, driveRoot, title, startInTreemap: true))
+                await ScanSingleZoneAsync(_currentZone);
+        }
     }
 
     private async Task<Dictionary<ZoneId, ZoneProcessInfo>> RefreshAllProcessBadgesAsync(bool syncOfflineLocks = false)
@@ -842,6 +871,11 @@ public partial class MainWindow : Window
         if (!_sidebarByZone.TryGetValue(zone, out var item)) return;
         item.IsRunning = info.IsRunning;
         bool en = Loc.IsEnglish;
+        if (zone == ZoneId.SystemDrives)
+        {
+            item.ProcText = en ? "Smart Classifier · Safe + Alerts" : "智能分级 · 可清理 + 警戒";
+            return;
+        }
         if (item.IsReadOnlyZone)
         {
             item.ProcText = info.IsRunning
@@ -868,6 +902,15 @@ public partial class MainWindow : Window
         if (report.Status == ScanStatus.Error)
         {
             item.SummaryText = en ? "Scan Restricted" : "扫描受限";
+            return;
+        }
+        if (report.Zone == ZoneId.SystemDrives)
+        {
+            long sysClean = report.SafeOnlineBytes + report.RecycleCandidateBytes;
+            long alerts = report.CautionAlertCount;
+            item.SummaryText = en
+                ? $"Clean {CleanCandidate.FormatBytes(sysClean)} · {alerts} Alerts"
+                : $"可清 {CleanCandidate.FormatBytes(sysClean)} · {alerts} 项警戒";
             return;
         }
         if (item.IsReadOnlyZone)
@@ -904,6 +947,15 @@ public partial class MainWindow : Window
             proc = cached;
 
         bool dark = ThemeManager.IsDark;
+        if (def.Id == ZoneId.SystemDrives)
+        {
+            BadgeProcStatus.Background = dark ? BrRunBgDark : BrRunBg;
+            BadgeProcStatus.BorderBrush = dark ? BrRunBorderDark : BrRunBorder;
+            TxtProcBadge.Foreground = dark ? BrRunInkDark : BrRunInk;
+            TxtProcBadge.Text = en ? "Multi-Drive Smart Audit · Safe + Caution Guard" : "全盘智能分级 · 安全清理 + 系统警戒守护";
+            return;
+        }
+
         if (def.IsReadOnlyZone)
         {
             BadgeProcStatus.Background = dark ? BrReadOnlyBgDark : BrReadOnlyBg;
@@ -969,7 +1021,8 @@ public partial class MainWindow : Window
         int safeCnt = rep.Candidates.Count(c => c.Tier == CleanTier.SafeOnline && c.CanSelect && !c.IsReadOnlyDiagnostic);
         int recCnt = rep.Candidates.Count(c => c.Tier == CleanTier.RecycleCandidate && c.CanSelect && !c.IsReadOnlyDiagnostic);
         int offCnt = rep.Candidates.Count(c => c.Tier == CleanTier.OfflineCache && !c.IsReadOnlyDiagnostic);
-        int diagCnt = rep.Candidates.Count(c => c.IsReadOnlyDiagnostic);
+        int cautionCnt = rep.Candidates.Count(c => c.IsCautionAlert);
+        int diagCnt = rep.Candidates.Count(c => c.IsReadOnlyDiagnostic && !c.IsCautionAlert);
         int recoCnt = rep.Candidates.Count(c => c.IsRecommended && c.CanSelect && !c.IsReadOnlyDiagnostic);
 
         TxtKpiSafe.Text = CleanCandidate.FormatBytes(rep.SafeOnlineBytes);
@@ -980,10 +1033,17 @@ public partial class MainWindow : Window
         TxtKpiRecycle.Text = CleanCandidate.FormatBytes(rep.RecycleCandidateBytes);
         TxtKpiRecycleSub.Text = def.IsReadOnlyZone
             ? (Loc.IsEnglish ? "Protected · Never auto-recycled" : "受保护 · 绝不自动回收")
-            : (Loc.IsEnglish ? $"{recCnt} items · Reversible Recycle Bin" : $"{recCnt} 项 · 移入回收站可恢复");
+            : (Loc.IsEnglish ? $"{recCnt} items · Send to Recycle Bin" : $"{recCnt} 项 · 移入回收站（人工勾选）");
 
-        bool showDiagInKpi3 = def.IsReadOnlyZone || (offCnt == 0 && diagCnt > 0);
-        if (showDiagInKpi3)
+        if (def.Id == ZoneId.SystemDrives)
+        {
+            TxtKpiOfflineLabel.Text = Loc.IsEnglish ? "Caution Alerts (Never Auto-Delete)" : "系统警戒雷达（严禁自动删）";
+            TxtKpiOffline.Text = Loc.IsEnglish ? $"{cautionCnt} Alerts" : $"{cautionCnt} 项警戒";
+            TxtKpiOfflineSub.Text = Loc.IsEnglish
+                ? $"{diagCnt} drive radar entries · Official CLI guides"
+                : $"另含 {diagCnt} 项多盘透视入口 · 附官方安全命令";
+        }
+        else if (def.IsReadOnlyZone || (offCnt == 0 && diagCnt > 0))
         {
             TxtKpiOfflineLabel.Text = Loc.T("KpiDiagTitle");
             TxtKpiOffline.Text = CleanCandidate.FormatBytes(rep.DiagnosticBytes);
@@ -1226,7 +1286,7 @@ public partial class MainWindow : Window
     private void KpiOffline_Click(object sender, MouseButtonEventArgs e)
     {
         var def = ZoneCatalog.Get(_currentZone);
-        bool diagMode = def.IsReadOnlyZone;
+        bool diagMode = def.IsReadOnlyZone || def.Id == ZoneId.SystemDrives;
         if (!diagMode && _reports.TryGetValue(_currentZone, out var rep))
         {
             int offCnt = rep.Candidates.Count(c => c.Tier == CleanTier.OfflineCache && !c.IsReadOnlyDiagnostic);
@@ -1948,24 +2008,27 @@ public partial class MainWindow : Window
               "5. AI Toolchains: Only expired uv/pip/npm download caches are cleanable (skipping NTFS junctions); pnpm/store, Playwright/Puppeteer, and Hugging Face/Ollama/LM Studio stay strictly read-only.\n\n" +
               "6. AI IDEs (Cursor / Windsurf / Trae): Only top-level offline Electron caches with per-IDE process locking; hard-protects User, state.vscdb, workspaceStorage, extensions & CachedExtensionVSIXs.\n\n" +
               "7. Local AI / VHDX (Strict Read-Only): WSL2/Docker ext4.vhdx, Cline/Roo Code/Continue, ComfyUI, and controlled read-only community packs (0 deletions).\n\n" +
-              "8. Global Iron Laws: Unified executor gate validates (Zone, Action, Path); OS roots & .ssh/.gnupg/.aws/.kube/Documents/Desktop permanently protected; full ancestor-chain junction checks; zero process killing."
-            : "【七专区引擎级硬红线保护（双层实时校验 + 执行器授权闸门）】\n\n" +
+              "8. System C: & All Drives: Only hardcoded trusted user caches (LocalAppData\\Temp, CrashDumps, WER, D3DSCache, GPU shader caches — NEVER arbitrary %TEMP% redirects), shallow Downloads installers/flagged executables, and authorized marker-gated build outputs (excluding bin); WinSxS, Windows\\Installer, Package Cache, hiberfil.sys, pagefile.sys & unconfigured drives stay strictly Caution/Read-Only.\n\n" +
+              "9. Global Iron Laws: Unified executor gate validates (Zone, Action, Path); FOF_WANTNUKEWARNING prevents silent permanent-delete fallback; OS roots & .ssh/.gnupg/.aws/.kube/Documents/Desktop permanently protected; full ancestor-chain junction checks; zero process killing."
+            : "【八专区引擎级硬红线保护（双层实时校验 + 执行器授权闸门）】\n\n" +
               "1. Antigravity 专区\n" +
               "   • 永不触碰：conversations 主对话库、.gemini/config、.env、登录态 Network/LocalStorage/IndexedDB/Service Worker Database、最近 72 小时会话产物。\n\n" +
               "2. GPT / Codex 专区（ChatGPT 桌面端）\n" +
               "   • 永不触碰：%USERPROFILE%\\.codex 全目录与全部 SQLite 数据库（仅 O(1) 只读诊断）、MSIX 包目录、runtimes、.codex 全部联接目标及含联接目录。\n\n" +
               "3. DeepSeek Harness 专区\n" +
               "   • 永不触碰：.dsh/profiles（含插件联接）、dsh-runtimes、skills 联接、sessions、.credentials.yaml 与登录态。\n\n" +
-              "4. Claude Code 专区（严格只读诊断模式）\n" +
-              "   • 永不触碰：.claude 全目录（含 file-history 编辑回滚副本、shell-snapshots、projects 与凭据），删除候选恒为 0。\n\n" +
+              "4. Claude Code / Desktop 专区（严格只读诊断模式）\n" +
+              "   • 永不触碰：.claude 全目录与 Claude Desktop vm_bundles/缓存，删除候选恒为 0。\n\n" +
               "5. AI 工具链与模型雷达\n" +
-              "   • 仅 uv / pip / npm 超期纯下载缓存开放绿区清理（跳过 NTFS 联接）；pnpm 硬链接库、Playwright/Puppeteer 与 Hugging Face/Ollama/LM Studio 均严格只读。\n\n" +
+              "   • 仅 uv / pip / npm / NuGet HTTP / go-build 超期纯下载与编译缓存开放绿区清理；pnpm / Bun 硬链接库、Cargo / Gradle / NuGet 包库、Playwright 与模型权重均严格只读。\n\n" +
               "6. AI IDE 专区（Cursor / Windsurf / Trae）\n" +
               "   • 仅顶层离线 Electron 缓存按各 IDE 进程独立加锁开放清理；硬保护 User/globalStorage/state.vscdb、workspaceStorage、扩展目录与 CachedExtensionVSIXs。\n\n" +
               "7. 本地 AI 生态与虚拟盘雷达（严格只读）\n" +
-              "   • WSL2/Docker ext4.vhdx、Cline/Roo Code/Continue、ComfyUI 与受控只读社区规则包均强制只读（0 删除候选），绝不自动删文件。\n\n" +
-              "8. 通用铁律\n" +
-              "   • 执行器入口强制二次核验 (Zone, Action, Path)；硬保护系统目录与 .ssh/.gnupg/.aws/.kube/Documents/Desktop；全祖先链联接校验；绝不强杀运行中桌面进程。";
+              "   • WSL2/Docker ext4.vhdx、Cline/Roo Code/Continue、ComfyUI 与受控只读社区规则包均强制只读（0 删除候选）。\n\n" +
+              "8. C 盘与全盘智能体检（安全清理 + 系统高危警戒）\n" +
+              "   • 绿区仅硬编码授权可信用户态缓存（绝不信任任意 %TEMP% 重定向）；黄区仅限下载目录单文件与授权工作区 Marker-Gated 产物（剔除 bin）；WinSxS / Installer / Package Cache / hiberfil.sys / pagefile.sys 及未授权数据盘均永久锁定为警戒/只读。\n\n" +
+              "9. 通用铁律\n" +
+              "   • 执行器入口强制二次核验 (Zone, Action, Path)；回收启用 FOF_WANTNUKEWARNING 杜绝静默永久销毁；全祖先链联接校验；绝不强杀运行中桌面进程。";
         MessageBox.Show(this, msg, Loc.T("BtnRedlines"), MessageBoxButton.OK, MessageBoxImage.Information);
     }
 

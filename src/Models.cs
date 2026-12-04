@@ -12,7 +12,8 @@ public enum ZoneId
     ClaudeCode,
     AiToolchains,
     AiIdes,
-    LocalAiEcosystem
+    LocalAiEcosystem,
+    SystemDrives
 }
 
 public enum ScanStatus
@@ -67,6 +68,10 @@ public sealed class CleanCandidate : INotifyPropertyChanged
     public bool IsRecommended { get; set; }
     public bool IsUserWhitelisted { get; set; }
     public bool IsReadOnlyDiagnostic { get; set; }
+    /// <summary>True for high-risk OS/storage caution alerts (e.g. WinSxS, hiberfil.sys, low disk space) that must NEVER be deleted automatically.</summary>
+    public bool IsCautionAlert { get; set; }
+    /// <summary>Optional explicit size label when raw byte count is restricted or hardlinked (e.g. "需管理员查看").</summary>
+    public string SizeOverrideText { get; set; } = "";
     public bool EnforceActive72hFloor { get; set; } = true;
     public string ActionHint { get; set; } = "";
     /// <summary>Optional official CLI maintenance command for strictly read-only items (copyable by user, never auto-executed).</summary>
@@ -83,7 +88,7 @@ public sealed class CleanCandidate : INotifyPropertyChanged
         get => _canSelect;
         set
         {
-            bool effective = !IsReadOnlyDiagnostic && value;
+            bool effective = !IsReadOnlyDiagnostic && !IsCautionAlert && value;
             if (_canSelect != effective)
             {
                 _canSelect = effective;
@@ -145,7 +150,7 @@ public sealed class CleanCandidate : INotifyPropertyChanged
         get => _isSelected;
         set
         {
-            var next = CanSelect && !IsReadOnlyDiagnostic && value;
+            var next = CanSelect && !IsReadOnlyDiagnostic && !IsCautionAlert && value;
             if (_isSelected != next)
             {
                 _isSelected = next;
@@ -167,9 +172,17 @@ public sealed class CleanCandidate : INotifyPropertyChanged
         }
     }
 
-    public string SizeText => (Tier == CleanTier.ProtectedSkipped && SizeBytes == 0 && !IsReadOnlyDiagnostic)
-        ? (Loc.IsEnglish ? "Protected" : "受保护")
-        : FormatBytes(SizeBytes);
+    public string SizeText
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(SizeOverrideText))
+                return SizeOverrideText;
+            if (Tier == CleanTier.ProtectedSkipped && SizeBytes == 0 && !IsReadOnlyDiagnostic && !IsCautionAlert)
+                return Loc.IsEnglish ? "Protected" : "受保护";
+            return FormatBytes(SizeBytes);
+        }
+    }
     public string LastWriteText => NewestWriteLocal == DateTime.MinValue ? "-" : NewestWriteLocal.ToString("yyyy-MM-dd HH:mm");
 
     // Kleaner-style Plain-English Impact Verdict shown in the bottom Inspector Strip
@@ -181,6 +194,8 @@ public sealed class CleanCandidate : INotifyPropertyChanged
             {
                 if (IsUserWhitelisted)
                     return "User Whitelisted: skipped permanently during scans and cleanup. Right-click or open Rules to remove.";
+                if (IsCautionAlert)
+                    return "System Caution Alert (Never Auto-Deleted): high-risk Windows/storage component or low-space warning. Use official Windows tools or copy the CLI command manually.";
                 if (IsReadOnlyDiagnostic)
                     return "Read-Only Radar (Never Auto-Deleted): protects edit rollback snapshots, hardlink stores, pinned browsers, VHDX disks, or local models.";
                 return Tier switch
@@ -188,7 +203,7 @@ public sealed class CleanCandidate : INotifyPropertyChanged
                     CleanTier.SafeOnline => ActionType == CleanActionType.RecycleExpiredChildren || ActionType == CleanActionType.RecycleBatchDirectories
                         ? "Safe Online · Reversible: moved to Windows Recycle Bin without affecting running AI apps."
                         : "Safe Online · Auto-Rebuilt: sweeps only expired unlocked cache files; apps rebuild automatically.",
-                    CleanTier.RecycleCandidate => "Recycle Bin Slimming · Reversible: unchecked by default; moves safely to Windows Recycle Bin.",
+                    CleanTier.RecycleCandidate => "Recycle Bin Slimming: unchecked by default; sends safely to Windows Recycle Bin (restorable while within Recycle Bin quota).",
                     CleanTier.OfflineCache => CanSelect
                         ? "Offline Cache · Unlocked: target app has exited; clears browser/shader cache while preserving auth & folder skeleton."
                         : "Locked While Running: target app is active; exit cleanly and refocus AI Cleaner to auto-unlock.",
@@ -198,6 +213,8 @@ public sealed class CleanCandidate : INotifyPropertyChanged
             }
             if (IsUserWhitelisted)
                 return "已加入用户永久白名单：扫描与清理均会自动跳过，如需取消可在右键或「规则/白名单」中移出。";
+            if (IsCautionAlert)
+                return "系统高危警戒 · 严禁自动删除：涉及 Windows 核心组件、虚拟内存/休眠文件、软件卸载库或磁盘低空间预警，仅提供只读警示与官方安全维护命令参考。";
             if (IsReadOnlyDiagnostic)
                 return "只读诊断雷达 · 绝不自动删除：此项涉及用户历史回滚、硬链接存储、锁定版本浏览器、虚拟盘或断点续传模型，仅展示体积供「空间雷达」查看。";
             return Tier switch
@@ -205,7 +222,7 @@ public sealed class CleanCandidate : INotifyPropertyChanged
                 CleanTier.SafeOnline => ActionType == CleanActionType.RecycleExpiredChildren || ActionType == CleanActionType.RecycleBatchDirectories
                     ? "在线安全 · 可撤销：执行时移入 Windows 回收站，不影响运行中的 AI 客户端，需要时可随时还原。"
                     : "在线安全 · 自动重建：仅清理超期且未被占用的临时/缓存文件，应用下次需要会自动重建。",
-                CleanTier.RecycleCandidate => "回收站瘦身 · 可撤销：默认不自动勾选，确认后仅移入 Windows 回收站，不会绕过回收站永久销毁。",
+                CleanTier.RecycleCandidate => "回收站瘦身 · 人工确认：默认不自动勾选，确认后移入 Windows 回收站（未超目标盘回收站上限时可随时还原），绝不静默永久销毁。",
                 CleanTier.OfflineCache => CanSelect
                     ? "离线缓存 · 可重建：当前应用已退出，清理后仅释放浏览器渲染/着色器缓存，完整保留登录态、Cookies 与目录联接骨架。"
                     : "运行中自动加锁：检测到该专区应用正在运行，为防缓存锁冲突已禁止勾选；正常退出应用切回本窗口将自动解锁。",
@@ -222,6 +239,7 @@ public sealed class CleanCandidate : INotifyPropertyChanged
             if (Loc.IsEnglish)
             {
                 if (IsUserWhitelisted) return "Whitelist";
+                if (IsCautionAlert) return "Caution · Alert";
                 if (IsReadOnlyDiagnostic) return "Read-Only";
                 return Tier switch
                 {
@@ -233,6 +251,7 @@ public sealed class CleanCandidate : INotifyPropertyChanged
                 };
             }
             if (IsUserWhitelisted) return "白名单 · 保留";
+            if (IsCautionAlert) return "警戒 · 勿手删";
             if (IsReadOnlyDiagnostic) return "只读 · 诊断雷达";
             return Tier switch
             {
@@ -253,6 +272,7 @@ public sealed class CleanCandidate : INotifyPropertyChanged
             if (ThemeManager.IsDark)
             {
                 if (IsUserWhitelisted) return "#162E52";
+                if (IsCautionAlert) return "#4A2018";
                 if (IsReadOnlyDiagnostic) return "#123438";
                 return Tier switch
                 {
@@ -264,6 +284,7 @@ public sealed class CleanCandidate : INotifyPropertyChanged
                 };
             }
             if (IsUserWhitelisted) return "#E6F3FF";
+            if (IsCautionAlert) return "#FFF0E6";
             if (IsReadOnlyDiagnostic) return "#E6F7F7";
             return Tier switch
             {
@@ -283,6 +304,7 @@ public sealed class CleanCandidate : INotifyPropertyChanged
             if (ThemeManager.IsDark)
             {
                 if (IsUserWhitelisted) return "#366AB5";
+                if (IsCautionAlert) return "#C2410C";
                 if (IsReadOnlyDiagnostic) return "#227875";
                 return Tier switch
                 {
@@ -294,6 +316,7 @@ public sealed class CleanCandidate : INotifyPropertyChanged
                 };
             }
             if (IsUserWhitelisted) return "#A7D0FC";
+            if (IsCautionAlert) return "#FDBA74";
             if (IsReadOnlyDiagnostic) return "#99E0DC";
             return Tier switch
             {
@@ -313,6 +336,7 @@ public sealed class CleanCandidate : INotifyPropertyChanged
             if (ThemeManager.IsDark)
             {
                 if (IsUserWhitelisted) return "#93C5FD";
+                if (IsCautionAlert) return "#FB923C";
                 if (IsReadOnlyDiagnostic) return "#5EEAD4";
                 return Tier switch
                 {
@@ -324,6 +348,7 @@ public sealed class CleanCandidate : INotifyPropertyChanged
                 };
             }
             if (IsUserWhitelisted) return "#1B5BB8";
+            if (IsCautionAlert) return "#C2410C";
             if (IsReadOnlyDiagnostic) return "#0F766E";
             return Tier switch
             {
@@ -378,7 +403,8 @@ public sealed class ZoneScanReport
     public long OfflineCacheBytes => Candidates.Where(c => c.Tier == CleanTier.OfflineCache && !c.IsReadOnlyDiagnostic).Sum(c => c.SizeBytes);
     /// <summary>Unlocked offline cache bytes currently selectable (accurately handles per-IDE locking in AiIdes).</summary>
     public long CleanableOfflineCacheBytes => Candidates.Where(c => c.Tier == CleanTier.OfflineCache && c.CanSelect && !c.IsReadOnlyDiagnostic).Sum(c => c.SizeBytes);
-    public long DiagnosticBytes => Candidates.Where(c => c.IsReadOnlyDiagnostic).Sum(c => c.SizeBytes);
+    public long DiagnosticBytes => Candidates.Where(c => c.IsReadOnlyDiagnostic && !c.IsCautionAlert).Sum(c => c.SizeBytes);
+    public long CautionAlertCount => Candidates.Count(c => c.IsCautionAlert);
     public long ProtectedBytes => Candidates.Where(c => c.Tier == CleanTier.ProtectedSkipped).Sum(c => c.SizeBytes);
 }
 
@@ -512,4 +538,17 @@ public sealed class DashboardTopItem
     public bool IsReadOnlyDiagnostic { get; init; }
     public bool CanCleanNow { get; init; }
     public string CleanStatusLabel => IsReadOnlyDiagnostic ? (Loc.IsEnglish ? "Read-Only" : "只读诊断") : (CanCleanNow ? (Loc.IsEnglish ? "Reclaimable" : "可清理") : (Loc.IsEnglish ? "Locked/Protected" : "锁定/保护"));
+}
+
+/// <summary>Multi-drive real-time health row for the sidebar Disk Health Panel (click any drive to launch Treemap).</summary>
+public sealed class DriveHealthItem
+{
+    public required string RootPath { get; init; }
+    public required string LabelText { get; init; }
+    public required string FreeText { get; init; }
+    public required double UsedPercent { get; init; }
+    public required string BarColorHex { get; init; }
+    public required string FreeInkHex { get; init; }
+    public required string ToolTipText { get; init; }
+    public bool IsLowAlert { get; init; }
 }

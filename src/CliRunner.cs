@@ -11,7 +11,7 @@ namespace AICleaner;
 public static class CliRunner
 {
     public const string SchemaVersion = "1.0";
-    public const string AppVersion = "3.3.0";
+    public const string AppVersion = "3.4.0";
 
     private const uint AttachParentProcess = 0xFFFFFFFF;
 
@@ -239,6 +239,7 @@ public static class CliRunner
                             actionType = c.ActionType.ToString(),
                             canSelect = c.CanSelect,
                             isReadOnlyDiagnostic = c.IsReadOnlyDiagnostic,
+                            isCautionAlert = c.IsCautionAlert,
                             sizeBytes = c.SizeBytes,
                             sizeFormatted = c.SizeText,
                             fileCount = c.FileCount,

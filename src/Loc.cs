@@ -21,9 +21,9 @@ public static class Loc
 
     private static readonly Dictionary<string, string> Zh = new(StringComparer.Ordinal)
     {
-        ["AppTitle"] = "AI 清理助手 v3.3.0 · 跨平台 AI 生态安全维护",
+        ["AppTitle"] = "AI 清理助手 v3.4.0 · AI 生态与全盘智能安全维护",
         ["BrandName"] = "AI 清理助手",
-        ["BrandSub"] = "AI 生态 7 专区 · 零干扰安全维护",
+        ["BrandSub"] = "AI 生态 + 全盘 8 专区 · 零干扰维护",
         ["ChooseZone"] = "选择清理 / 诊断专区",
         ["BtnOverview"] = "跨区总览 · Top 10 大户",
         ["BtnCmdPalette"] = "命令面板",
@@ -37,7 +37,7 @@ public static class Loc
         ["BtnScanAll"] = "一键扫描全部专区",
         ["BtnQuickSafeClean"] = "一键清全区绿区安全缓存",
         ["BtnQuickSafeCleanDone"] = "全区绿区已洁净",
-        ["DiskTitle"] = "磁盘可用空间",
+        ["DiskTitle"] = "全盘健康",
         ["DriveC"] = "C 盘 (系统)",
         ["RecycleBin"] = "回收站占用",
         ["BtnHistory"] = "清理历史",
@@ -56,7 +56,7 @@ public static class Loc
         ["FilterSafe"] = "在线安全",
         ["FilterRecycle"] = "回收站瘦身",
         ["FilterOffline"] = "离线缓存",
-        ["FilterProtected"] = "已保护/诊断",
+        ["FilterProtected"] = "警戒/保护",
         ["SearchPlaceholder"] = "搜索名称、路径或说明...",
         ["SortDefault"] = "按分级/体积",
         ["SortSize"] = "按体积降序",
@@ -92,9 +92,9 @@ public static class Loc
 
     private static readonly Dictionary<string, string> En = new(StringComparer.Ordinal)
     {
-        ["AppTitle"] = "AI Cleaner v3.3.0 · Safe Windows AI Ecosystem Maintenance",
+        ["AppTitle"] = "AI Cleaner v3.4.0 · AI Ecosystem & Multi-Drive Smart Maintenance",
         ["BrandName"] = "AI Cleaner",
-        ["BrandSub"] = "7 AI Zones · Zero-Disruption",
+        ["BrandSub"] = "8 AI & Drive Zones · Safe Audit",
         ["ChooseZone"] = "Select Cleanup / Diagnostic Zone",
         ["BtnOverview"] = "Cross-Zone Overview · Top 10",
         ["BtnCmdPalette"] = "Commands",
@@ -108,7 +108,7 @@ public static class Loc
         ["BtnScanAll"] = "Scan All Zones",
         ["BtnQuickSafeClean"] = "Clean All Green Safe Caches",
         ["BtnQuickSafeCleanDone"] = "All Green Caches Clean",
-        ["DiskTitle"] = "Disk Free Space",
+        ["DiskTitle"] = "All Drives",
         ["DriveC"] = "Drive C (System)",
         ["RecycleBin"] = "Recycle Bin",
         ["BtnHistory"] = "History",
@@ -127,7 +127,7 @@ public static class Loc
         ["FilterSafe"] = "Safe Online",
         ["FilterRecycle"] = "Recycle Bin",
         ["FilterOffline"] = "Offline Cache",
-        ["FilterProtected"] = "Protected/Radar",
+        ["FilterProtected"] = "Alerts/Radar",
         ["SearchPlaceholder"] = "Search name, path, reason...",
         ["SortDefault"] = "Tier / Size",
         ["SortSize"] = "Largest First",

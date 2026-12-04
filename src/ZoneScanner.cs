@@ -32,6 +32,7 @@ public static class ZoneScanner
                 ZoneId.AiToolchains => ScanAiToolchains(settings, proc, ct),
                 ZoneId.AiIdes => ScanAiIdes(proc, ct),
                 ZoneId.LocalAiEcosystem => ScanLocalAiEcosystem(settings, proc, ct),
+                ZoneId.SystemDrives => ScanSystemDrives(settings, proc, ct),
                 _ => new ZoneScanReport { Zone = zone, ProcessInfo = proc }
             };
             sw.Stop();
@@ -950,7 +951,6 @@ public static class ZoneScanner
             .ToList();
         return report;
     }
-
     // === ZONE 5: AI Toolchains & Local Model Radar ===
     private static ZoneScanReport ScanAiToolchains(CleanerSettings settings, ZoneProcessInfo proc, CancellationToken ct)
     {
@@ -1386,6 +1386,424 @@ public static class ZoneScanner
             .ThenBy(c => c.Title, StringComparer.OrdinalIgnoreCase)
             .ToList();
         return report;
+    }
+
+    // === ZONE 8: System C: & Multi-Drive Smart Audit (Safe Caches + Caution Alerts + Multi-Drive Radar) ===
+    private static ZoneScanReport ScanSystemDrives(CleanerSettings settings, ZoneProcessInfo proc, CancellationToken ct)
+    {
+        var report = new ZoneScanReport { Zone = ZoneId.SystemDrives, ProcessInfo = proc };
+        var list = report.Candidates;
+        int tempFloorDays = Math.Max(settings.TempMinAgeDays, 3);
+        int shaderDays = 7;
+
+        // 1. GREEN SAFE ONLINE: Strictly hardcoded trusted user-space caches (NEVER arbitrary %TEMP% env redirects!)
+        var trustedCaches = new (string Title, string Category, string Path, int MinDays, bool PruneEmpty, string Reason)[]
+        {
+            (@"用户临时目录 (AppData\Local\Temp)", "系统临时文件", Path.Combine(LocalApp, "Temp"), tempFloorDays, true,
+                $"超过 {tempFloorDays} 天且未被占用的 Windows 用户临时文件，清理时自动跳过占用锁与全部 NTFS 联接"),
+            (@"应用崩溃转储 (AppData\Local\CrashDumps)", "崩溃诊断转储", Path.Combine(LocalApp, "CrashDumps"), tempFloorDays, true,
+                $"超过 {tempFloorDays} 天的应用崩溃 .dmp 内存转储文件（保留近 {tempFloorDays} 天便于排障）"),
+            (@"Windows 错误报告归档 (WER\ReportArchive)", "错误报告归档", Path.Combine(LocalApp, @"Microsoft\Windows\WER\ReportArchive"), 7, true,
+                "超过 7 天的 Windows 历史错误报告归档"),
+            (@"Windows 错误报告队列 (WER\ReportQueue)", "错误报告归档", Path.Combine(LocalApp, @"Microsoft\Windows\WER\ReportQueue"), 7, true,
+                "超过 7 天的 Windows 待传错误报告队列"),
+            (@"DirectX 着色器缓存 (AppData\Local\D3DSCache)", "图形着色器缓存", Path.Combine(LocalApp, "D3DSCache"), shaderDays, false,
+                "超过 7 天的 Windows DirectX 着色器缓存；清理后游戏/图形应用首次启动会按需自动重建"),
+            (@"NVIDIA DX 着色器缓存 (NVIDIA\DXCache)", "GPU 着色器缓存", Path.Combine(LocalApp, @"NVIDIA\DXCache"), shaderDays, false,
+                "超过 7 天的 NVIDIA DirectX 着色器缓存（保留目录骨架；下次启动游戏会按需重编）"),
+            (@"NVIDIA OpenGL 缓存 (NVIDIA\GLCache)", "GPU 着色器缓存", Path.Combine(LocalApp, @"NVIDIA\GLCache"), shaderDays, false,
+                "超过 7 天的 NVIDIA OpenGL 着色器缓存"),
+            (@"NVIDIA 旧版着色器缓存 (NV_Cache)", "GPU 着色器缓存", Path.Combine(LocalApp, @"NVIDIA Corporation\NV_Cache"), shaderDays, false,
+                "超过 7 天的 NVIDIA 传统着色器缓存"),
+            (@"AMD DX 着色器缓存 (AMD\DxCache)", "GPU 着色器缓存", Path.Combine(LocalApp, @"AMD\DxCache"), shaderDays, false,
+                "超过 7 天的 AMD DirectX 着色器缓存"),
+            (@"AMD OpenGL 缓存 (AMD\GLCache)", "GPU 着色器缓存", Path.Combine(LocalApp, @"AMD\GLCache"), shaderDays, false,
+                "超过 7 天的 AMD OpenGL 着色器缓存"),
+            (@"Intel 着色器缓存 (Intel\ShaderCache)", "GPU 着色器缓存", Path.Combine(LocalApp, @"Intel\ShaderCache"), shaderDays, false,
+                "超过 7 天的 Intel 核显着色器缓存")
+        };
+
+        var greenBag = new System.Collections.Concurrent.ConcurrentBag<CleanCandidate>();
+        int deniedAccum = 0;
+        Parallel.ForEach(trustedCaches, new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = ct }, spec =>
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!Directory.Exists(spec.Path)) return;
+            if (SafetyGuard.HasReparsePointInChain(spec.Path))
+            {
+                greenBag.Add(new CleanCandidate
+                {
+                    Zone = ZoneId.SystemDrives,
+                    Tier = CleanTier.ProtectedSkipped,
+                    ActionType = CleanActionType.None,
+                    IsReadOnlyDiagnostic = true,
+                    Title = $"{spec.Title}（NTFS 联接已跳过）",
+                    Category = "联接保护",
+                    Path = spec.Path,
+                    SizeBytes = 0,
+                    JunctionCount = 1,
+                    CanSelect = false,
+                    Reason = "目录或其祖先链含 NTFS 联接（可能已重定向至其他盘），安全跳过不清理"
+                });
+                return;
+            }
+            var sw = SafetyGuard.SweepFiles(spec.Path, spec.MinDays, doApply: false, pruneEmptySubdirs: false, ct);
+            if (sw.AccessDeniedCount > 0) Interlocked.Add(ref deniedAccum, sw.AccessDeniedCount);
+            if (sw.EligibleBytes < 1024 * 1024 && sw.EligibleFiles < 10) return;
+            if (sw.EligibleBytes <= 0) return;
+
+            bool wl = SettingsStore.IsWhitelisted(spec.Path);
+            string extra = $"（跳过近期 {sw.SkippedRecent} / 联接 {sw.SkippedJunctions}，清理时自动跳过占用锁）";
+            greenBag.Add(new CleanCandidate
+            {
+                Zone = ZoneId.SystemDrives,
+                Tier = wl ? CleanTier.ProtectedSkipped : CleanTier.SafeOnline,
+                ActionType = wl ? CleanActionType.None : CleanActionType.SweepExpiredFiles,
+                Title = spec.Title,
+                Category = spec.Category,
+                Path = spec.Path,
+                SizeBytes = sw.EligibleBytes,
+                FileCount = sw.EligibleFiles,
+                LockedCount = sw.SkippedLocked,
+                RecentSkippedCount = sw.SkippedRecent,
+                JunctionCount = sw.SkippedJunctions,
+                NewestWriteLocal = sw.NewestEligibleUtc == DateTime.MinValue ? DateTime.MinValue : sw.NewestEligibleUtc.ToLocalTime(),
+                MinAgeDays = spec.MinDays,
+                PruneEmptySubdirs = spec.PruneEmpty,
+                CanSelect = !wl,
+                IsRecommended = !wl,
+                IsUserWhitelisted = wl,
+                Reason = wl ? "已加入用户白名单，永久保留" : (spec.Reason + extra),
+                ActionHint = "直接安全清理超期未占用缓存文件"
+            });
+        });
+        report.AccessDeniedCount += deniedAccum;
+        list.AddRange(greenBag);
+
+        // If %TEMP% env var was redirected away from standard %LOCALAPPDATA%\Temp, surface read-only notice ONLY (never auto-authorize!)
+        string? envTemp = Environment.GetEnvironmentVariable("TEMP");
+        if (!string.IsNullOrWhiteSpace(envTemp) &&
+            SafetyGuard.TryNormalizePath(envTemp, out var envTempNorm) &&
+            SafetyGuard.TryNormalizePath(Path.Combine(LocalApp, "Temp"), out var stdTempNorm) &&
+            !envTempNorm.Equals(stdTempNorm, StringComparison.OrdinalIgnoreCase) &&
+            Directory.Exists(envTemp))
+        {
+            list.Add(new CleanCandidate
+            {
+                Zone = ZoneId.SystemDrives,
+                Tier = CleanTier.ProtectedSkipped,
+                ActionType = CleanActionType.None,
+                IsReadOnlyDiagnostic = true,
+                Title = $"自定义环境变量 %TEMP% 重定向目录 ({Path.GetFileName(envTemp.TrimEnd('\\'))})",
+                Category = "只读安全提示",
+                Path = envTemp,
+                SizeBytes = 0,
+                SizeOverrideText = Loc.IsEnglish ? "Read-Only" : "只读提示",
+                CanSelect = false,
+                Reason = "检测到系统环境变量 %TEMP% 被自定义重定向至非标准位置；为防环境变量劫持误删工作目录，不授予自动清理权限，可点「空间雷达」查看"
+            });
+        }
+
+        // 2. YELLOW RECYCLE CANDIDATES:
+        // 2A. Shallow Downloads folder large installers/images (distinguishing .msi/.msix vs unconfirmed .exe/.iso; NEVER recommended by default!)
+        string dlDir = SafetyGuard.GetDownloadsFolderPath();
+        if (Directory.Exists(dlDir) && !SafetyGuard.HasReparsePointInChain(dlDir))
+        {
+            var dlCutoffUtc = DateTime.UtcNow.AddDays(-Math.Max(settings.WorkspaceMinAgeDays, 14));
+            try
+            {
+                foreach (var fi in new DirectoryInfo(dlDir).EnumerateFiles())
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (SafetyGuard.IsReparsePoint(fi)) continue;
+                    string ext = fi.Extension;
+                    if (!SafetyGuard.AllowedDownloadsInstallerExts.Contains(ext)) continue;
+                    bool isDefinitiveInstaller = SafetyGuard.HighConfidenceInstallerExts.Contains(ext);
+                    long minSize = isDefinitiveInstaller ? 50L * 1024 * 1024 : 100L * 1024 * 1024;
+                    if (fi.Length < minSize || fi.LastWriteTimeUtc > dlCutoffUtc) continue;
+
+                    bool wl = SettingsStore.IsWhitelisted(fi.FullName);
+                    string roleTitle = isDefinitiveInstaller
+                        ? $"下载目录安装包 · {fi.Name}"
+                        : $"下载目录大型可执行/镜像 (请确认用途) · {fi.Name}";
+                    string roleReason = isDefinitiveInstaller
+                        ? $"位于下载目录且超过 {Math.Max(settings.WorkspaceMinAgeDays, 14)} 天未修改的 {ext.ToUpperInvariant()} 安装包；确认软件已安装完成可移入回收站"
+                        : $"用途未确认的大型 {ext.ToUpperInvariant()} 文件（可能是绿色便携软件或系统恢复镜像，运行不更新修改时间）；移入回收站前请先人工核对！";
+                    list.Add(new CleanCandidate
+                    {
+                        Zone = ZoneId.SystemDrives,
+                        Tier = wl ? CleanTier.ProtectedSkipped : CleanTier.RecycleCandidate,
+                        ActionType = wl ? CleanActionType.None : CleanActionType.RecycleDirectoryOrFile,
+                        Title = roleTitle,
+                        Category = isDefinitiveInstaller ? "下载安装包" : "待确认大文件",
+                        Path = fi.FullName,
+                        SizeBytes = fi.Length,
+                        FileCount = 1,
+                        NewestWriteLocal = fi.LastWriteTime,
+                        CanSelect = !wl,
+                        IsRecommended = false, // NEVER auto-recommend Downloads executables/installers!
+                        IsUserWhitelisted = wl,
+                        EnforceActive72hFloor = true,
+                        Reason = wl ? "已加入用户白名单，永久保留" : roleReason,
+                        ActionHint = "移入 Windows 回收站（绝不静默永久删除）"
+                    });
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+        }
+
+        // 2B. Cross-drive Marker-Gated build artifacts inside validated ExtraWorkspaceRoots (excludes bin!)
+        ScanMarkerGatedWorkspaceBuildArtifacts(report, settings, ct);
+
+        // 3. CAUTION ALERTS (IsCautionAlert = true -> distinct orange-red badge, NEVER auto-deletable, official CLI guidance)
+        string sysRoot = SafetyGuard.SystemDriveRoot;
+        string winDir = SafetyGuard.WindowsDir;
+        string progData = SafetyGuard.ProgramDataDir;
+
+        // 3A. All fixed drives health & low-space alert + one-click Treemap radar entry
+        try
+        {
+            foreach (var d in DriveInfo.GetDrives().Where(x => x.DriveType == DriveType.Fixed && x.IsReady))
+            {
+                ct.ThrowIfCancellationRequested();
+                string letter = d.Name.TrimEnd('\\', ':');
+                double totalGb = d.TotalSize / (1024.0 * 1024 * 1024);
+                double freeGb = d.AvailableFreeSpace / (1024.0 * 1024 * 1024);
+                double usedPct = totalGb > 0 ? (1.0 - freeGb / totalGb) * 100.0 : 0;
+                bool isSys = d.Name.Equals(sysRoot, StringComparison.OrdinalIgnoreCase);
+                bool low = freeGb < settings.LowSpaceAlertThresholdGB || (100.0 - usedPct) < 15.0;
+                string volLabel = "";
+                try { if (!string.IsNullOrWhiteSpace(d.VolumeLabel)) volLabel = $" ({d.VolumeLabel})"; } catch { }
+
+                if (low)
+                {
+                    list.Add(new CleanCandidate
+                    {
+                        Zone = ZoneId.SystemDrives,
+                        Tier = CleanTier.ProtectedSkipped,
+                        ActionType = CleanActionType.None,
+                        IsReadOnlyDiagnostic = true,
+                        IsCautionAlert = true,
+                        Title = $"磁盘空间警戒：{letter} 盘{(isSys ? " [系统盘]" : "")}{volLabel} 仅剩 {freeGb:F1} GB ({usedPct:F0}% 已用)",
+                        Category = "磁盘低空间警戒",
+                        Path = d.Name,
+                        SizeBytes = d.TotalSize - d.AvailableFreeSpace,
+                        SizeOverrideText = $"余 {freeGb:F1} GB",
+                        CanSelect = false,
+                        Reason = $"剩余空间已低于预警门槛（{settings.LowSpaceAlertThresholdGB} GB 或 15%），建议选中本行点「透视 / 空间雷达 · Treemap」按块定位占空间大户（绝不自动删整盘）"
+                    });
+                }
+                else if (!isSys)
+                {
+                    // Non-system fixed drive healthy summary card -> instant one-click Treemap drill-down for D:/E:/F:...
+                    list.Add(new CleanCandidate
+                    {
+                        Zone = ZoneId.SystemDrives,
+                        Tier = CleanTier.ProtectedSkipped,
+                        ActionType = CleanActionType.None,
+                        IsReadOnlyDiagnostic = true,
+                        Title = $"本地数据盘透视入口：{letter} 盘{volLabel}（已用 {usedPct:F0}% · 余 {freeGb:F1} GB / 共 {totalGb:F0} GB）",
+                        Category = "多盘空间雷达",
+                        Path = d.Name,
+                        SizeBytes = 0,
+                        SizeOverrideText = $"余 {freeGb:F1} GB",
+                        CanSelect = false,
+                        Reason = $"只读多盘入口：未纳入授权工作区的其他盘绝不越权删除；选中本行点「透视」或直接单击侧栏「{letter} 盘」即可用交互式 Treemap 空间地图逐层排查大文件"
+                    });
+                }
+
+                // Probe pagefile.sys / swapfile.sys / hiberfil.sys on every local fixed drive (O(1) Win32 metadata, no 0 B lie!)
+                void AddSystemRootFileAlert(string fileName, string titleZh, string reasonZh, string cmd = "")
+                {
+                    string fp = Path.Combine(d.Name, fileName);
+                    string status = SafetyGuard.TryQueryHiddenSystemFileSize(fp, out long sz);
+                    if (status == "missing") return;
+                    string? ov = status == "ok" ? "" : (Loc.IsEnglish ? "Admin Req." : "需管理员查看");
+                    list.Add(new CleanCandidate
+                    {
+                        Zone = ZoneId.SystemDrives,
+                        Tier = CleanTier.ProtectedSkipped,
+                        ActionType = CleanActionType.None,
+                        IsReadOnlyDiagnostic = true,
+                        IsCautionAlert = true,
+                        Title = $"{titleZh} ({letter}:\\{fileName})",
+                        Category = "系统高危警戒",
+                        Path = fp,
+                        SizeBytes = status == "ok" ? sz : 0,
+                        SizeOverrideText = ov ?? "",
+                        FileCount = 1,
+                        CanSelect = false,
+                        OfficialCommand = cmd,
+                        Reason = reasonZh
+                    });
+                }
+
+                AddSystemRootFileAlert("hiberfil.sys", "Windows 休眠镜像文件",
+                    "高危警戒：严禁手动删除！需管理员终端调整：powercfg /h /type reduced 会缩减体积但关闭完全休眠（仅保留快速启动）；powercfg /h off 会彻底关闭休眠与快速启动",
+                    "powercfg /h /type reduced");
+                AddSystemRootFileAlert("pagefile.sys", "Windows 虚拟内存页面文件",
+                    "高危警戒：系统内核实时锁定，严禁手动删除！如需从 C 盘迁移至其他盘，请通过「系统高级属性 -> 性能设置 -> 高级 -> 虚拟内存」安全调整");
+                AddSystemRootFileAlert("swapfile.sys", "Windows UWP 应用交换文件",
+                    "高危警戒：现代应用挂起内存交换文件，由系统内核托管，严禁手动删除");
+            }
+        }
+        catch { }
+
+        // 3B. Critical Windows OS folders caution radar (ZERO heavy/misleading hardlink crawl on WinSxS!)
+        void AddOsFolderCaution(string title, string path, string sizeLabel, string reason, string officialCmd = "", bool onlyIfExists = true)
+        {
+            if (onlyIfExists && !Directory.Exists(path)) return;
+            list.Add(new CleanCandidate
+            {
+                Zone = ZoneId.SystemDrives,
+                Tier = CleanTier.ProtectedSkipped,
+                ActionType = CleanActionType.None,
+                IsReadOnlyDiagnostic = true,
+                IsCautionAlert = true,
+                Title = title,
+                Category = "系统高危警戒",
+                Path = path,
+                SizeBytes = 0,
+                SizeOverrideText = sizeLabel,
+                CanSelect = false,
+                OfficialCommand = officialCmd,
+                Reason = reason
+            });
+        }
+
+        AddOsFolderCaution(@"Windows.old 系统升级回滚备份", Path.Combine(sysRoot, "Windows.old"),
+            Loc.IsEnglish ? "OS Backup" : "系统旧版备份",
+            "高危大户警戒（常占 15–30 GB）：严禁直接手工删除！确认系统升级稳定无需回退后，请运行 Windows 官方「磁盘清理 (cleanmgr) -> 清理系统文件 -> 以前的 Windows 安装」安全释放",
+            "cleanmgr", onlyIfExists: true);
+
+        AddOsFolderCaution(@"Windows 组件存储 (Windows\WinSxS)", Path.Combine(winDir, "WinSxS"),
+            Loc.IsEnglish ? "Hardlinked" : "硬链接(勿手删)",
+            "极高危警戒：WinSxS 含大量系统硬链接（资源管理器统计会虚高），手动删除必致系统崩溃蓝屏！如需瘦身请以管理员运行官方 DISM 命令（仅清理已替代旧组件，保留最近更新回滚能力）",
+            "Dism.exe /Online /Cleanup-Image /StartComponentCleanup");
+
+        AddOsFolderCaution(@"Windows MSI 安装/卸载库 (Windows\Installer)", Path.Combine(winDir, "Installer"),
+            Loc.IsEnglish ? "Critical OS" : "高危核心库",
+            "极高危警戒：保存已安装软件的 .msi/.msp 卸载与修复元数据，盲目删除会导致 Office / 驱动 / 大型软件永久无法卸载、修复或更新，严禁手删！");
+
+        AddOsFolderCaution(@"软件修复安装缓存 (ProgramData\Package Cache)", Path.Combine(progData, "Package Cache"),
+            Loc.IsEnglish ? "Repair Cache" : "修复核心库",
+            "高危警戒：存放 Visual Studio / .NET / VC++ 运行库安装修复包，直接删除会导致后续版本修复或升级失败，建议由对应安装器自行管理");
+
+        AddOsFolderCaution(@"Windows 更新下载缓存 (SoftwareDistribution\Download)", Path.Combine(winDir, @"SoftwareDistribution\Download"),
+            Loc.IsEnglish ? "System Tool" : "需系统清理",
+            "系统维护警戒：需先由 Windows 官方机制暂停更新服务后再清理，建议使用 Windows 磁盘清理（cleanmgr -> 清理系统文件 -> Windows 更新清理）或「系统 -> 存储感知」安全释放",
+            "cleanmgr");
+
+        string doCache = Path.Combine(progData, @"Microsoft\Windows\DeliveryOptimization\Cache");
+        AddOsFolderCaution(@"Windows 传递优化缓存 (DeliveryOptimization)", doCache,
+            Loc.IsEnglish ? "System Tool" : "需管理员命令",
+            "系统维护警戒：P2P 更新分发缓存，需管理员 PowerShell 运行官方命令 Delete-DeliveryOptimizationCache -Force 安全释放（会清除已缓存的更新分发包）",
+            "Delete-DeliveryOptimizationCache -Force");
+
+        report.Candidates = list
+            .OrderBy(c => c.Tier)
+            .ThenByDescending(c => c.IsCautionAlert)
+            .ThenByDescending(c => c.IsRecommended)
+            .ThenByDescending(c => c.SizeBytes)
+            .ToList();
+        return report;
+    }
+
+    private static void ScanMarkerGatedWorkspaceBuildArtifacts(ZoneScanReport report, CleanerSettings settings, CancellationToken ct)
+    {
+        var validWsRoots = settings.ExtraWorkspaceRoots
+            .Where(r => SafetyGuard.ValidateCustomRootPath(r, out _) && Directory.Exists(r))
+            .ToArray();
+        if (validWsRoots.Length == 0) return;
+
+        var targetDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "node_modules", ".next", ".nuxt", "target", "obj" };
+        var skipDescent = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".git", ".venv", "venv", "node_modules", "target", "obj", "bin", "_缓存" };
+        int ageDays = Math.Max(settings.WorkspaceMinAgeDays, 7);
+        var cutoffUtc = DateTime.UtcNow.AddDays(-ageDays);
+        long minBytes = Math.Max((long)settings.WorkspaceMinSizeMB * 1024L * 1024L, 100L * 1024 * 1024);
+
+        var discovered = new List<(string Path, string Stack)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var root in validWsRoots)
+        {
+            ct.ThrowIfCancellationRequested();
+            var stack = new Stack<(string Dir, int Depth)>();
+            stack.Push((root, 0));
+            while (stack.Count > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                var (curr, depth) = stack.Pop();
+                if (depth > 4) continue;
+                DirectoryInfo di;
+                try { di = new DirectoryInfo(curr); } catch { continue; }
+                if (SafetyGuard.IsReparsePoint(di)) continue;
+
+                try
+                {
+                    foreach (var d in di.EnumerateDirectories())
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (SafetyGuard.IsReparsePoint(d)) continue;
+                        if (SafetyGuard.IsProtectedForTraversal(d.FullName)) continue;
+
+                        if (targetDirs.Contains(d.Name))
+                        {
+                            if (SafetyGuard.IsAuthorizedMarkerGatedBuildArtifact(d.FullName, out var stackName) &&
+                                SafetyGuard.TryNormalizePath(d.FullName, out var norm) &&
+                                seen.Add(norm))
+                            {
+                                discovered.Add((d.FullName, stackName));
+                            }
+                            continue;
+                        }
+                        if (!skipDescent.Contains(d.Name) && depth + 1 <= 4)
+                            stack.Push((d.FullName, depth + 1));
+                    }
+                }
+                catch (OperationCanceledException) { throw; }
+                catch { }
+            }
+        }
+
+        if (discovered.Count == 0) return;
+        var bag = new System.Collections.Concurrent.ConcurrentBag<CleanCandidate>();
+        int denied = 0;
+        Parallel.ForEach(discovered, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct }, item =>
+        {
+            ct.ThrowIfCancellationRequested();
+            var st = SafetyGuard.MeasureDirectory(item.Path, ct);
+            if (st.AccessDeniedCount > 0)
+            {
+                Interlocked.Add(ref denied, st.AccessDeniedCount);
+                return; // Red-team rule: incomplete/restricted build trees are skipped for recycling!
+            }
+            if (st.JunctionCount > 0 || st.TotalBytes < minBytes || st.NewestWriteUtc > cutoffUtc) return;
+
+            string projName = Path.GetFileName(Path.GetDirectoryName(item.Path) ?? "") ?? "";
+            string leaf = Path.GetFileName(item.Path);
+            string drive = Path.GetPathRoot(item.Path)?.TrimEnd('\\') ?? "";
+            bag.Add(new CleanCandidate
+            {
+                Zone = ZoneId.SystemDrives,
+                Tier = CleanTier.RecycleCandidate,
+                ActionType = CleanActionType.RecycleDirectoryOrFile,
+                Title = $"[{drive}] 过期构建产物 ({item.Stack}) · {projName}\\{leaf}",
+                Category = "跨盘开发构建缓存",
+                Path = item.Path,
+                SizeBytes = st.TotalBytes,
+                FileCount = st.FileCount,
+                NewestWriteLocal = st.NewestWriteUtc.ToLocalTime(),
+                CanSelect = true,
+                IsRecommended = false,
+                EnforceActive72hFloor = true,
+                Reason = $"已验证同级存在 {item.Stack} 项目标记、整树无联接且全部子文件超 {ageDays} 天未改动；移入回收站后下次可通过依赖安装/构建自动再生",
+                ActionHint = "移入 Windows 回收站（不含源代码，绝不静默永久删除）"
+            });
+        });
+        report.AccessDeniedCount += denied;
+        report.Candidates.AddRange(bag);
     }
 
     /// <summary>Testable O(1) shallow scanner for WSL2 / Docker Desktop .vhdx virtual disk files (never follows junctions, strictly read-only).</summary>

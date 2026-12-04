@@ -1,4 +1,4 @@
-# AI 清理助手 (AI Cleaner for Windows) v3.3
+# AI 清理助手 (AI Cleaner for Windows) v3.4
 
 简体中文 | [English](./README.en.md)
 
@@ -14,16 +14,14 @@
 
 ---
 
-## v3.3 旗舰体验与生态进化亮点
+## v3.4 旗舰体验：C 盘与全盘智能体检（8 专区）
 
-- **冰蓝浅色 × 午夜极光深色双主题零重启切换 (`Ctrl+T`)**：全套 `DynamicResource` 液态玻璃语义色板 + 顶部 1px 镜面高光描边 + Windows 11 原生 DWM 暗色标题栏/边框/圆角同步，所有主窗口与弹窗无缝适配，保持 60FPS 与锐利 ClearType 字体渲染。
-- **交互式 Squarified Treemap 空间地图与面包屑下钻**：在「空间雷达」中一键切换 **空间地图 (Treemap) / 列表视图**，面积严格按字节占比排布并自动合并尾项，支持悬停查看详情、双击目录向内下钻、顶部面包屑跳转；同时支持**拖拽任意本地目录到窗口直接开启只读 Treemap 透视**（前置纯字符串拦截 UNC/网络路径）。
-- **`Ctrl+K` 全局玻璃态快捷命令面板**：键盘模糊搜索直达 7 大 AI 专区、全区扫描、跨区总览 (`Ctrl+D`)、空间地图、深浅主题切换、中英切换、清理历史趋势与手动检查 GitHub 新版本（默认零后台联网）。
-- **2026 新兴 AI 开发生态全面扩容 + 官方安全维护命令胶囊**：
-  - **Claude 专区（严格只读）**：新增巡检 **Claude Desktop `vm_bundles` 沙盒虚机（常达 10–20 GB）**、Electron 缓存与 `.local\share\claude\versions`。
-  - **AI 工具链专区**：绿区新增 `NuGet HTTP v3-cache` 与 `go-build` 纯临时编译/下载缓存；只读雷达新增 **Bun**、**PyTorch**、**Cargo**、**Gradle**、**NuGet 全局包库**与 **Go 模块库**，并在透视条智能浮现 **「复制维护命令」**（`pnpm store prune`、`bun pm cache rm`、`ollama list`、`hf cache delete`、`dotnet nuget locals all --clear`、`wsl --shutdown` 等）。
-- **清理历史柱状趋势图 & 事务级配置备份导入/导出**：历史弹窗新增最近 12 次释放量渐变柱状图；设置弹窗支持导出 JSON 备份并在导入前对全部路径与阈值做整体安全校验。
-- **84 项内置回归自检**：覆盖双主题/双语对齐、Treemap 面积算法、拖入 UNC 前置阻断、事务级配置导入防注入、执行器越权反例与 7 专区安全契约。
+- **全新第 8 专区：C 盘与全盘智能体检 (`system-drives`)**：借鉴 `Winapp2`、`BleachBit`、`Roomy`、`Kondo` 与 `dev-cleaner` 社区安全规则，智能区分 **「安全可清」「谨慎回收」「高危警戒（严禁手删）」**：
+  - **绿区 · C 盘安全可清**：仅硬编码授权可信用户态可重建缓存（`AppData\Local\Temp`、`CrashDumps`、`WER` 错误报告、`D3DSCache`、NVIDIA/AMD/Intel GPU 着色器缓存），强制最短保留期、自动跳过占用锁与 NTFS 联接，**绝不信任被劫持/重定向的 `%TEMP%` 环境变量**。
+  - **黄区 · 谨慎回收（回收站）**：浅层识别真实 `Downloads` 目录中超期 `.msi`/`.msix`/`.appx` 安装包与带警示标注的大型 `.exe`/`.iso` 文件（默认不自动推荐），以及已授权工作区跨盘 Marker-Gated 过期构建产物（`node_modules`/`.next`/`target`/`obj(含 project.assets.json)`，严格剔除 `bin`）；并启用 `FOF_WANTNUKEWARNING` 杜绝静默永久删除降级。
+  - **警戒 · 系统高危雷达（橙红专属徽章 · 0 自动删除）**：实时监控全盘低剩余空间预警，以 O(1) Win32 元数据识别 `hiberfil.sys`、`pagefile.sys`、`swapfile.sys`，并精准警戒 `WinSxS`、`Windows\Installer`、`ProgramData\Package Cache`、`Windows.old`、`SoftwareDistribution\Download`、`DeliveryOptimization`，附带带权限与影响说明的官方安全维护命令一键复制。
+- **侧边栏全盘实时健康看板**：动态呈现本机全部固定磁盘（`C:` / `D:` / `E:` / `F:`...）已用率与警戒状态，**单击任意盘符即刻弹出该盘的交互式 Squarified Treemap 空间地图**。
+- **双主题液态玻璃（冰蓝浅色 × 午夜极光深色 `Ctrl+T`）+ `Ctrl+K` 全局命令面板 + 拖拽透视 + 历史趋势图 + 配置备份导入导出 + 93 项内置回归自检**。
 
 ---
 

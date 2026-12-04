@@ -48,6 +48,160 @@ public static class SafetyGuard
     private static readonly string UserHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     private static readonly string Roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
     private static readonly string LocalApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    public static readonly string WindowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+    public static readonly string ProgramDataDir = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+    public static readonly string SystemDriveRoot = Path.GetPathRoot(Environment.SystemDirectory) is { Length: >= 2 } sr
+        ? (sr.EndsWith('\\') ? sr : sr + "\\")
+        : @"C:\";
+
+    public static readonly HashSet<string> AllowedDownloadsInstallerExts = new(StringComparer.OrdinalIgnoreCase)
+        { ".msi", ".msix", ".msixbundle", ".appx", ".exe", ".iso" };
+
+    public static readonly HashSet<string> HighConfidenceInstallerExts = new(StringComparer.OrdinalIgnoreCase)
+        { ".msi", ".msix", ".msixbundle", ".appx" };
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
+
+    /// <summary>Resolves the real user Downloads folder via Win32 KnownFolder API (supports redirected D:/E:/F: Downloads).</summary>
+    public static string GetDownloadsFolderPath()
+    {
+        try
+        {
+            var downloadsGuid = new Guid("374DE290-123F-4565-9164-39C4925E467B");
+            if (SHGetKnownFolderPath(ref downloadsGuid, 0, IntPtr.Zero, out var ptr) == 0 && ptr != IntPtr.Zero)
+            {
+                try
+                {
+                    var p = Marshal.PtrToStringUni(ptr);
+                    if (!string.IsNullOrWhiteSpace(p) && Directory.Exists(p))
+                        return p;
+                }
+                finally
+                {
+                    Marshal.FreeCoTaskMem(ptr);
+                }
+            }
+        }
+        catch { }
+        return Path.Combine(UserHome, "Downloads");
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WIN32_FIND_DATA
+    {
+        public uint dwFileAttributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME ftCreationTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME ftLastAccessTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME ftLastWriteTime;
+        public uint nFileSizeHigh;
+        public uint nFileSizeLow;
+        public uint dwReserved0;
+        public uint dwReserved1;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string cFileName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)]
+        public string cAlternateFileName;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr FindFirstFileW(string lpFileName, out WIN32_FIND_DATA lpFindFileData);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FindClose(IntPtr hFindFile);
+
+    /// <summary>
+    /// O(1) Win32 metadata probe for hidden/system/kernel-locked files (hiberfil.sys, pagefile.sys, swapfile.sys).
+    /// Accurately distinguishes "ok" vs "missing" vs "access_denied" without falsely returning 0 B for restricted files.
+    /// </summary>
+    public static string TryQueryHiddenSystemFileSize(string filePath, out long bytes)
+    {
+        bytes = 0;
+        if (string.IsNullOrWhiteSpace(filePath)) return "missing";
+        IntPtr h = FindFirstFileW(filePath, out var data);
+        if (h != new IntPtr(-1))
+        {
+            FindClose(h);
+            bytes = ((long)data.nFileSizeHigh << 32) | data.nFileSizeLow;
+            return "ok";
+        }
+        int err = Marshal.GetLastWin32Error();
+        if (err == 5) return "access_denied"; // ERROR_ACCESS_DENIED
+        if (err == 2 || err == 3) return "missing"; // ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND
+        return "unknown";
+    }
+
+    /// <summary>
+    /// Strictly verifies marker-gated regenerable build outputs inside validated ExtraWorkspaceRoots.
+    /// Deliberately EXCLUDES 'bin' (may hold manual deliverables/configs); requires project marker file in parent dir
+    /// and for .NET 'obj' requires project.assets.json proof of MSBuild origin.
+    /// </summary>
+    public static bool IsAuthorizedMarkerGatedBuildArtifact(string dirPath, out string stackLabel)
+    {
+        stackLabel = "";
+        if (!TryNormalizePath(dirPath, out var key)) return false;
+        if (!Directory.Exists(dirPath) || HasReparsePointInChain(dirPath)) return false;
+        if (IsProtectedForDelete(dirPath, includeUserWhitelist: true)) return false;
+
+        // Must reside strictly beneath a user-configured, validated ExtraWorkspaceRoot
+        bool underAuthWs = false;
+        foreach (var rawWs in SettingsStore.Load().ExtraWorkspaceRoots)
+        {
+            if (ValidateCustomRootPath(rawWs, out _) && TryNormalizePath(rawWs, out var wsNorm) &&
+                key.StartsWith(wsNorm + "\\", StringComparison.OrdinalIgnoreCase))
+            {
+                underAuthWs = true;
+                break;
+            }
+        }
+        if (!underAuthWs) return false;
+
+        string leaf = Path.GetFileName(key);
+        string? parent = Path.GetDirectoryName(dirPath);
+        if (string.IsNullOrWhiteSpace(parent) || !Directory.Exists(parent)) return false;
+
+        if (leaf.Equals("node_modules", StringComparison.OrdinalIgnoreCase) ||
+            leaf.Equals(".next", StringComparison.OrdinalIgnoreCase) ||
+            leaf.Equals(".nuxt", StringComparison.OrdinalIgnoreCase))
+        {
+            if (File.Exists(Path.Combine(parent, "package.json")))
+            {
+                stackLabel = "Node.js";
+                return true;
+            }
+            return false;
+        }
+
+        if (leaf.Equals("target", StringComparison.OrdinalIgnoreCase))
+        {
+            if (File.Exists(Path.Combine(parent, "Cargo.toml")))
+            {
+                stackLabel = "Rust";
+                return true;
+            }
+            return false;
+        }
+
+        if (leaf.Equals("obj", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                bool hasCsproj = Directory.EnumerateFiles(parent, "*.csproj").Any() ||
+                                 Directory.EnumerateFiles(parent, "*.fsproj").Any() ||
+                                 Directory.EnumerateFiles(parent, "*.vbproj").Any();
+                if (hasCsproj && File.Exists(Path.Combine(dirPath, "project.assets.json")))
+                {
+                    stackLabel = ".NET MSBuild";
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        return false;
+    }
 
     // Hardcoded built-in Red-Zone subtrees across all 7 zones (100% portable standard paths).
     // Neither these paths, nor their children, nor their parent ancestors may EVER be deleted/recycled.
@@ -636,9 +790,9 @@ public static class SafetyGuard
     {
         reason = "";
         var def = ZoneCatalog.Get(item.Zone);
-        if (def.IsReadOnlyZone || item.IsReadOnlyDiagnostic)
+        if (def.IsReadOnlyZone || item.IsReadOnlyDiagnostic || item.IsCautionAlert)
         {
-            reason = "只读诊断专区/项目，严禁执行任何删除操作";
+            reason = "只读诊断或系统高危警戒项目，严禁执行任何删除操作";
             return false;
         }
 
@@ -792,6 +946,43 @@ public static class SafetyGuard
 
             case ZoneId.LocalAiEcosystem:
                 reason = "本地 AI 生态与虚拟盘专区为严格只读诊断模式，禁止执行任何删除";
+                return false;
+
+            case ZoneId.SystemDrives:
+                // STRICT: NEVER trust arbitrary %TEMP% environment variable redirects! Only hardcoded trusted user-space caches!
+                if (item.ActionType == CleanActionType.SweepExpiredFiles &&
+                    EqualsAny(key,
+                        Path.Combine(LocalApp, "Temp"),
+                        Path.Combine(LocalApp, "CrashDumps"),
+                        Path.Combine(LocalApp, @"Microsoft\Windows\WER\ReportArchive"),
+                        Path.Combine(LocalApp, @"Microsoft\Windows\WER\ReportQueue"),
+                        Path.Combine(LocalApp, "D3DSCache"),
+                        Path.Combine(LocalApp, @"NVIDIA\DXCache"),
+                        Path.Combine(LocalApp, @"NVIDIA\GLCache"),
+                        Path.Combine(LocalApp, @"NVIDIA Corporation\NV_Cache"),
+                        Path.Combine(LocalApp, @"AMD\DxCache"),
+                        Path.Combine(LocalApp, @"AMD\GLCache"),
+                        Path.Combine(LocalApp, @"Intel\ShaderCache")))
+                {
+                    return true;
+                }
+
+                if (item.ActionType == CleanActionType.RecycleDirectoryOrFile)
+                {
+                    // Path 1: Direct single installer/archive file directly inside real user Downloads folder (NEVER subdirs, NEVER whole Downloads!)
+                    string dlDir = GetDownloadsFolderPath();
+                    if (IsDirectChildOf(key, dlDir) && File.Exists(item.Path) && !Directory.Exists(item.Path))
+                    {
+                        string ext = Path.GetExtension(item.Path);
+                        if (AllowedDownloadsInstallerExts.Contains(ext) && !HasReparsePointInChain(item.Path))
+                            return true;
+                    }
+                    // Path 2: Marker-gated regenerable build output strictly inside validated ExtraWorkspaceRoots (excludes bin!)
+                    if (Directory.Exists(item.Path) && IsAuthorizedMarkerGatedBuildArtifact(item.Path, out _))
+                        return true;
+                }
+
+                reason = "C 盘与全盘专区仅授权清理可信用户态缓存、下载目录单文件安装包及授权工作区 Marker-Gated 构建产物；系统目录、警戒项与任意重定向路径一律拦截";
                 return false;
 
             default:
@@ -1267,6 +1458,7 @@ public static class SafetyGuard
     private const ushort FOF_NOCONFIRMATION = 0x0010;
     private const ushort FOF_ALLOWUNDO = 0x0040;
     private const ushort FOF_NOERRORUI = 0x0400;
+    private const ushort FOF_WANTNUKEWARNING = 0x4000;
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int SHFileOperationW(ref SHFILEOPSTRUCT lpFileOp);
@@ -1282,17 +1474,29 @@ public static class SafetyGuard
             var stats = MeasureDirectory(path);
             if (stats.JunctionCount > 0)
                 throw new InvalidOperationException($"内部包含 {stats.JunctionCount} 个目录联接，禁止直接回收：{path}");
+            if (stats.AccessDeniedCount > 0)
+                throw new InvalidOperationException($"内部存在 {stats.AccessDeniedCount} 处权限受限目录，禁止整树回收：{path}");
+        }
+
+        // Pre-verify target volume Recycle Bin availability (prevent silent permanent-delete fallback on disabled volumes)
+        string? driveRoot = Path.GetPathRoot(Path.GetFullPath(path));
+        if (!string.IsNullOrEmpty(driveRoot))
+        {
+            var rbProbe = new SHQUERYRBINFO { cbSize = Marshal.SizeOf<SHQUERYRBINFO>() };
+            if (SHQueryRecycleBinW(driveRoot, ref rbProbe) != 0)
+                throw new IOException($"目标卷 ({driveRoot}) 回收站不可用，为防止永久删除已中止操作：{path}");
         }
 
         var op = new SHFILEOPSTRUCT
         {
             wFunc = FO_DELETE,
             pFrom = path + "\0\0",
-            fFlags = (ushort)(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT)
+            // FOF_WANTNUKEWARNING ensures Windows NEVER silently permanently deletes if target exceeds Recycle Bin quota!
+            fFlags = (ushort)(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING)
         };
         int code = SHFileOperationW(ref op);
         if (code != 0 || op.fAnyOperationsAborted)
-            throw new IOException($"移入回收站失败 (code={code}, aborted={op.fAnyOperationsAborted}): {path}");
+            throw new IOException($"移入回收站失败或已中止 (code={code}, aborted={op.fAnyOperationsAborted}): {path}");
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -1454,10 +1658,10 @@ public static class SafetyGuard
         try
         {
             // Dual-path live validation right before any physical mutation (BitBroom pattern)
-            if (ZoneCatalog.Get(item.Zone).IsReadOnlyZone || item.IsReadOnlyDiagnostic)
+            if (ZoneCatalog.Get(item.Zone).IsReadOnlyZone || item.IsReadOnlyDiagnostic || item.IsCautionAlert)
             {
                 outcome.Blocked = true;
-                outcome.Message = "只读诊断专区/项目，严禁执行任何删除操作";
+                outcome.Message = "只读诊断或系统高危警戒项目，严禁执行任何删除操作";
                 return outcome;
             }
             if (item.Tier == CleanTier.ProtectedSkipped || !item.CanSelect || item.ActionType == CleanActionType.None)
@@ -1547,7 +1751,17 @@ public static class SafetyGuard
 
             if (item.ActionType == CleanActionType.SweepExpiredFiles)
             {
-                var sw = SweepFiles(item.Path, item.MinAgeDays, doApply: true, pruneEmptySubdirs: item.PruneEmptySubdirs);
+                // Enforce hard minimum retention floors for SystemDrives caches independent of caller payload
+                int effectiveMinAge = item.MinAgeDays;
+                if (item.Zone == ZoneId.SystemDrives && TryNormalizePath(item.Path, out var sysNorm))
+                {
+                    if (sysNorm.EndsWith(@"\temp", StringComparison.OrdinalIgnoreCase) ||
+                        sysNorm.EndsWith(@"\crashdumps", StringComparison.OrdinalIgnoreCase))
+                        effectiveMinAge = Math.Max(effectiveMinAge, 3);
+                    else
+                        effectiveMinAge = Math.Max(effectiveMinAge, 7);
+                }
+                var sw = SweepFiles(item.Path, effectiveMinAge, doApply: true, pruneEmptySubdirs: item.PruneEmptySubdirs);
                 outcome.Succeeded = true;
                 outcome.FreedBytes = sw.DeletedBytes;
                 outcome.CleanedFiles = sw.DeletedFiles;
@@ -1810,9 +2024,9 @@ public static class SafetyGuard
         var rbStat = GetRecycleBinStats();
         Assert("recycle_bin_query_non_negative", rbStat.TotalBytes >= 0 && rbStat.ItemCount >= 0);
 
-        // 2. Live process detection & ZoneCatalog contract (7 zones in v3.2)
+        // 2. Live process detection & ZoneCatalog contract (8 zones in v3.4)
         var allProcs = GetAllZoneProcesses();
-        Assert("process_snapshot_has_all_zones", allProcs.Count == ZoneCatalog.All.Count && ZoneCatalog.All.Count == 7);
+        Assert("process_snapshot_has_all_zones", allProcs.Count == ZoneCatalog.All.Count && ZoneCatalog.All.Count == 8);
         Assert("zone_slug_roundtrip",
             ZoneCatalog.TryParseSlug("claude-code", out var parsedCc) && parsedCc == ZoneId.ClaudeCode &&
             ZoneCatalog.TryParseSlug("ai-toolchains", out var parsedTc) && parsedTc == ZoneId.AiToolchains &&
@@ -2469,6 +2683,108 @@ public static class SafetyGuard
                     Assert("v330_theme_normalization_and_loc_parity",
                         ThemeManager.NormalizeTheme("DARK") == "dark" &&
                         ThemeManager.NormalizeTheme("unknown") == "light" &&
+                        Loc.VerifyParity());
+
+                    // === v3.4.0 C-Drive & Multi-Drive Smart Audit Regression Tests ===
+                    // 1. P0 Red-Team Counterexample: redirected %TEMP% pointing to arbitrary project folder with old files MUST be blocked!
+                    string fakeEnvTemp = Path.Combine(sandbox, "redirected-env-temp");
+                    Directory.CreateDirectory(fakeEnvTemp);
+                    string oldSrcFile = Path.Combine(fakeEnvTemp, "important_old_source.cs");
+                    File.WriteAllText(oldSrcFile, "keep me safe");
+                    File.SetLastWriteTimeUtc(oldSrcFile, DateTime.UtcNow.AddDays(-60));
+                    var poisonedTempAttempt = ExecuteCandidate(new CleanCandidate
+                    {
+                        Zone = ZoneId.SystemDrives,
+                        Tier = CleanTier.SafeOnline,
+                        ActionType = CleanActionType.SweepExpiredFiles,
+                        Path = fakeEnvTemp,
+                        MinAgeDays = 3,
+                        CanSelect = true
+                    });
+                    Assert("v340_system_drives_blocks_env_temp_poisoning",
+                        poisonedTempAttempt.Blocked && !poisonedTempAttempt.Succeeded && File.Exists(oldSrcFile));
+
+                    // 2. OS Caution items (WinSxS, Installer, Package Cache, hiberfil.sys, pagefile.sys, drive root) strictly blocked
+                    bool blkWinSxS = ExecuteCandidate(new CleanCandidate { Zone = ZoneId.SystemDrives, Tier = CleanTier.RecycleCandidate, ActionType = CleanActionType.RecycleDirectoryOrFile, Path = Path.Combine(WindowsDir, "WinSxS"), CanSelect = true }).Blocked;
+                    bool blkInstaller = ExecuteCandidate(new CleanCandidate { Zone = ZoneId.SystemDrives, Tier = CleanTier.RecycleCandidate, ActionType = CleanActionType.RecycleDirectoryOrFile, Path = Path.Combine(WindowsDir, "Installer"), CanSelect = true }).Blocked;
+                    bool blkPkgCache = ExecuteCandidate(new CleanCandidate { Zone = ZoneId.SystemDrives, Tier = CleanTier.RecycleCandidate, ActionType = CleanActionType.RecycleDirectoryOrFile, Path = Path.Combine(ProgramDataDir, "Package Cache"), CanSelect = true }).Blocked;
+                    bool blkHiber = ExecuteCandidate(new CleanCandidate { Zone = ZoneId.SystemDrives, Tier = CleanTier.RecycleCandidate, ActionType = CleanActionType.RecycleDirectoryOrFile, Path = Path.Combine(SystemDriveRoot, "hiberfil.sys"), CanSelect = true }).Blocked;
+                    bool blkRoot = ExecuteCandidate(new CleanCandidate { Zone = ZoneId.SystemDrives, Tier = CleanTier.RecycleCandidate, ActionType = CleanActionType.RecycleDirectoryOrFile, Path = SystemDriveRoot, CanSelect = true }).Blocked;
+                    Assert("v340_system_drives_blocks_caution_and_os_folders",
+                        blkWinSxS && blkInstaller && blkPkgCache && blkHiber && blkRoot);
+
+                    // 3. Trusted user caches authorized in SystemDrives; arbitrary AppData paths rejected
+                    Assert("v340_system_drives_allows_only_trusted_user_caches",
+                        IsAuthorizedExecutionTarget(new CleanCandidate { Zone = ZoneId.SystemDrives, ActionType = CleanActionType.SweepExpiredFiles, Path = Path.Combine(LocalApp, "Temp") }, out _) &&
+                        IsAuthorizedExecutionTarget(new CleanCandidate { Zone = ZoneId.SystemDrives, ActionType = CleanActionType.SweepExpiredFiles, Path = Path.Combine(LocalApp, "D3DSCache") }, out _) &&
+                        IsAuthorizedExecutionTarget(new CleanCandidate { Zone = ZoneId.SystemDrives, ActionType = CleanActionType.SweepExpiredFiles, Path = Path.Combine(LocalApp, @"NVIDIA\DXCache") }, out _) &&
+                        IsAuthorizedExecutionTarget(new CleanCandidate { Zone = ZoneId.SystemDrives, ActionType = CleanActionType.SweepExpiredFiles, Path = Path.Combine(LocalApp, "CrashDumps") }, out _) &&
+                        !IsAuthorizedExecutionTarget(new CleanCandidate { Zone = ZoneId.SystemDrives, ActionType = CleanActionType.SweepExpiredFiles, Path = Path.Combine(LocalApp, "Microsoft") }, out _));
+
+                    // 4. Downloads gate blocks whole Downloads folder, subdirectories, and non-installer docs
+                    string dlFolder = GetDownloadsFolderPath();
+                    Assert("v340_downloads_blocks_whole_folder_subdirs_and_docs",
+                        !IsAuthorizedExecutionTarget(new CleanCandidate { Zone = ZoneId.SystemDrives, ActionType = CleanActionType.RecycleDirectoryOrFile, Path = dlFolder }, out _) &&
+                        !IsAuthorizedExecutionTarget(new CleanCandidate { Zone = ZoneId.SystemDrives, ActionType = CleanActionType.RecycleDirectoryOrFile, Path = Path.Combine(dlFolder, "report.pdf") }, out _) &&
+                        !IsAuthorizedExecutionTarget(new CleanCandidate { Zone = ZoneId.SystemDrives, ActionType = CleanActionType.RecycleDirectoryOrFile, Path = Path.Combine(dlFolder, "sub", "setup.msi") }, out _));
+
+                    // 5. Marker-gated build artifacts: *.csproj -> bin MUST be blocked; *.csproj -> obj with project.assets.json & package.json -> node_modules allowed ONLY inside authorized ExtraWorkspaceRoot
+                    string wsDemo = Path.Combine(sandbox, "ws-marker-test");
+                    string dotNetProj = Path.Combine(wsDemo, "MyApp");
+                    string dotNetBin = Path.Combine(dotNetProj, "bin");
+                    string dotNetObj = Path.Combine(dotNetProj, "obj");
+                    string nodeProj = Path.Combine(wsDemo, "WebApp");
+                    string nodeMods = Path.Combine(nodeProj, "node_modules");
+                    Directory.CreateDirectory(dotNetBin);
+                    Directory.CreateDirectory(dotNetObj);
+                    Directory.CreateDirectory(nodeMods);
+                    File.WriteAllText(Path.Combine(dotNetProj, "MyApp.csproj"), "<Project/>");
+                    File.WriteAllText(Path.Combine(dotNetObj, "project.assets.json"), "{}");
+                    File.WriteAllText(Path.Combine(nodeProj, "package.json"), "{}");
+                    var probeMarker = origSetV32.Clone();
+                    probeMarker.ExtraWorkspaceRoots = new List<string> { wsDemo };
+                    SettingsStore.Save(probeMarker);
+                    try
+                    {
+                        bool binBlocked = !IsAuthorizedMarkerGatedBuildArtifact(dotNetBin, out _);
+                        bool objAllowed = IsAuthorizedMarkerGatedBuildArtifact(dotNetObj, out var s1) && s1 == ".NET MSBuild";
+                        bool nmAllowed = IsAuthorizedMarkerGatedBuildArtifact(nodeMods, out var s2) && s2 == "Node.js";
+                        // Remove project.assets.json -> obj must immediately be rejected!
+                        File.Delete(Path.Combine(dotNetObj, "project.assets.json"));
+                        bool objWithoutAssetsBlocked = !IsAuthorizedMarkerGatedBuildArtifact(dotNetObj, out _);
+                        Assert("v340_marker_gated_build_artifact_blocks_csproj_bin_allows_obj_with_assets",
+                            binBlocked && objAllowed && nmAllowed && objWithoutAssetsBlocked);
+                    }
+                    finally
+                    {
+                        SettingsStore.Save(origSetV32);
+                    }
+
+                    // 6. O(1) hidden system file metadata probe distinguishes existing file vs missing file
+                    string probeOk = TryQueryHiddenSystemFileSize(oldSrcFile, out long okBytes);
+                    string probeMiss = TryQueryHiddenSystemFileSize(Path.Combine(sandbox, "nonexistent-hiber.sys"), out long missBytes);
+                    Assert("v340_hidden_system_file_probe_distinguishes_missing_vs_ok",
+                        probeOk == "ok" && okBytes > 0 && probeMiss == "missing" && missBytes == 0);
+
+                    // 7. IsCautionAlert candidate can NEVER be selected or executed even if caller forces CanSelect/IsSelected
+                    var cautionCand = new CleanCandidate
+                    {
+                        Zone = ZoneId.SystemDrives,
+                        Tier = CleanTier.ProtectedSkipped,
+                        ActionType = CleanActionType.RecycleDirectoryOrFile,
+                        Path = Path.Combine(WindowsDir, "WinSxS"),
+                        IsCautionAlert = true,
+                        CanSelect = true,
+                        IsSelected = true
+                    };
+                    var cautionExec = ExecuteCandidate(cautionCand);
+                    Assert("v340_caution_alert_cannot_be_selected_even_if_forced",
+                        !cautionCand.CanSelect && !cautionCand.IsSelected && cautionExec.Blocked && !cautionExec.Succeeded);
+
+                    // 8. All 8 zones registered, system-drives slug resolves, and bilingual parity holds
+                    Assert("v340_8_zones_registered_and_loc_parity",
+                        ZoneCatalog.All.Count == 8 &&
+                        ZoneCatalog.TryParseSlug("system-drives", out var parsedSys) && parsedSys == ZoneId.SystemDrives &&
                         Loc.VerifyParity());
                 }
                 finally
