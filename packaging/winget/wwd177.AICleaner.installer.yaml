@@ -1,7 +1,7 @@
 ﻿# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 
 PackageIdentifier: wwd177.AICleaner
-PackageVersion: 3.4.1
+PackageVersion: 3.5.0
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
@@ -9,7 +9,7 @@ NestedInstallerFiles:
     PortableCommandAlias: ai-cleaner
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/wwd177/ai-cleaner/releases/download/v3.4.1/AICleaner-win-x64.zip
-    InstallerSha256: E546E0073B841D3C2EE3B14C02335113EAEA59F7F9F5C1221D2F9DCEDCCB4CF2
+    InstallerUrl: https://github.com/wwd177/ai-cleaner/releases/download/v3.5.0/AICleaner-win-x64.zip
+    InstallerSha256: CA2EEDD90503D2A3BA684BE06560C5BA06D111BD44E0000AF722982E5CCA53DF
 ManifestType: installer
 ManifestVersion: 1.6.0
